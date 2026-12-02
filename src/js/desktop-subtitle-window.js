@@ -1,49 +1,68 @@
 import {
-    DESKTOP_SUBTITLE_FONT_FAMILIES, normalizeDesktopSubtitleAppearance, desktopSubtitleTextLayout,
+    DESKTOP_SUBTITLE_FONT_FAMILIES, normalizeDesktopSubtitleAppearance,
 } from './desktop-subtitle-appearance.js';
 
-function applyAppearance(doc, payload) {
-    const appearance = normalizeDesktopSubtitleAppearance(payload.appearance);
-    const root = doc.getElementById('desktop-subtitle');
-    const lines = doc.getElementById('subtitle-lines');
-    const rootStyle = doc.defaultView?.getComputedStyle?.(root);
-    const topPadding = Number.parseFloat(rootStyle?.paddingTop) || 30;
-    const bottomPadding = Number.parseFloat(rootStyle?.paddingBottom) || 12;
-    const availableHeight = (root.clientHeight || 178) - topPadding - bottomPadding;
-    const layout = desktopSubtitleTextLayout({ fontSize: appearance.fontSize, availableHeight,
-        bilingual: !!(payload.original && payload.translation) });
-    lines.classList.toggle('one-line', layout.lines === 1);
-    lines.style.opacity = String(appearance.opacity);
-    for (const [name, value] of Object.entries({
-        '--subtitle-font-family': DESKTOP_SUBTITLE_FONT_FAMILIES[appearance.fontFamily],
-        '--subtitle-font-size': `${layout.fontSize}px`,
-        '--subtitle-source-font-size': `${layout.sourceFontSize}px`,
-        '--subtitle-line-clamp': String(layout.lines),
-        '--subtitle-line-gap': `${layout.gap}px`,
-        '--subtitle-font-color': appearance.color,
-        '--subtitle-font-weight': appearance.bold ? '700' : '400',
-        '--subtitle-font-style': appearance.italic ? 'italic' : 'normal',
-    })) lines.style.setProperty(name, value);
+function applySpeakerStyle(lane, style) {
+    lane.style.setProperty('--subtitle-font-family', DESKTOP_SUBTITLE_FONT_FAMILIES[style.fontFamily]);
+    lane.style.setProperty('--subtitle-font-size', `${style.fontSize}px`);
+    lane.style.setProperty('--subtitle-color', style.color);
+    lane.style.setProperty('--subtitle-align', style.align);
+    lane.style.setProperty('--subtitle-weight', style.bold ? '700' : '400');
+    lane.style.setProperty('--subtitle-style', style.italic ? 'italic' : 'normal');
 }
 
-/** All recognition text goes through textContent, including in the native overlay. */
+function createTurn(doc) {
+    const turn = doc.createElement('div');
+    turn.className = 'subtitle-turn';
+    for (const role of ['original', 'translation']) {
+        const line = doc.createElement('p');
+        line.className = `subtitle-${role}`;
+        turn.append(line);
+    }
+    return turn;
+}
+
+function updateHistory(doc, history, rows) {
+    while (history.children.length > rows.length) history.lastElementChild.remove();
+    rows.forEach((row, index) => {
+        let turn = history.children[index];
+        if (!turn) {
+            turn = createTurn(doc);
+            history.append(turn);
+        }
+        for (const [line, value] of [[turn.firstElementChild, row.original], [turn.lastElementChild, row.translation]]) {
+            const text = typeof value === 'string' ? value : '';
+            if (line.textContent !== text) line.textContent = text;
+            line.hidden = !text;
+        }
+    });
+}
+
+const SPEAKER_LANES = [['我', 'subtitle-self'], ['对方', 'subtitle-peer'], ['混合音频', 'subtitle-mixed']];
+
+/** Keep both speakers in view, preserving an unlocked reader's position in each column. */
 export function renderDesktopSubtitle(doc, payload = {}) {
-    const original = typeof payload.original === 'string' ? payload.original : '';
-    const translation = typeof payload.translation === 'string' ? payload.translation : '';
-    const source = doc.getElementById('subtitle-original');
-    const target = doc.getElementById('subtitle-translation');
-    source.textContent = original;
-    source.hidden = !original;
-    target.textContent = translation;
-    target.hidden = !translation;
-    doc.getElementById('subtitle-speaker').textContent = typeof payload.speaker === 'string' ? payload.speaker : '';
-    doc.getElementById('subtitle-empty').hidden = !!(original || translation);
-    doc.getElementById('subtitle-lines').classList.toggle('bilingual', !!(original && translation));
+    const rows = Array.isArray(payload.rows) ? payload.rows : [];
     const locked = payload.locked === true;
+    const appearance = normalizeDesktopSubtitleAppearance(payload.appearance);
+    doc.getElementById('subtitle-lines').style.opacity = String(appearance.opacity);
+    let hasText = false;
+    for (const [speaker, id] of SPEAKER_LANES) {
+        const lane = doc.getElementById(id);
+        applySpeakerStyle(lane, speaker === '对方' ? appearance.peer : appearance.self);
+        const history = lane.lastElementChild;
+        const turns = rows.filter(row => row?.speaker === speaker && (row.original || row.translation));
+        updateHistory(doc, history.firstElementChild, turns);
+        lane.hidden = !turns.length;
+        if (turns.length) hasText = true;
+        // The reversed scroll container's bottom is zero, while its single child
+        // keeps transcript and screen-reader order chronological.
+        if (locked) history.scrollTop = 0;
+    }
+    doc.getElementById('subtitle-empty').hidden = hasText;
     doc.getElementById('desktop-subtitle').classList.toggle('is-locked', locked);
     doc.getElementById('subtitle-controls').hidden = locked;
     doc.getElementById('subtitle-lock').disabled = locked;
-    applyAppearance(doc, payload);
 }
 
 export async function initDesktopSubtitleWindow({ doc = document, tauri = window.__TAURI__ } = {}) {
@@ -84,9 +103,10 @@ export async function initDesktopSubtitleWindow({ doc = document, tauri = window
     });
     doc.getElementById('desktop-subtitle').addEventListener('pointerdown', event => {
         if (currentPayload.locked === true || event.button !== 0 || event.target.closest('button')) return;
+        // Let the scrollbar handle pointer input when reading earlier turns.
+        if (event.target.classList?.contains('subtitle-history')) return;
         void appWindow.startDragging().catch(reportError);
     });
-    doc.defaultView?.addEventListener?.('resize', () => renderDesktopSubtitle(doc, currentPayload));
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {

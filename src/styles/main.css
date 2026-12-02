@@ -1285,6 +1285,30 @@ body {
   margin-bottom: 10px;
 }
 
+#tab-display .field-label, #tab-display .hint { color: var(--text-secondary); }
+#desktop-subtitle-turns-hint { margin-block: 0 12px; }
+#section-desktop-subtitle > .field { margin-block: 10px; }
+.subtitle-style-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+  gap: 12px;
+  margin-block: 14px;
+}
+.subtitle-style-group {
+  min-width: 0;
+  margin: 0;
+  padding: 8px 12px 12px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+}
+.subtitle-style-group legend { padding-inline: 4px; color: var(--text-primary); font-size: 13px; }
+.subtitle-style-group .slider-field { margin-block: 14px; }
+.subtitle-style-group .slider-field .field-label { min-width: 2em; }
+.subtitle-style-group input[type="range"] { min-width: 0; }
+.subtitle-style-options { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.subtitle-style-options .checkbox-option { font-size: 12px; margin: 0; }
+.subtitle-style-options input[type="color"] { width: 32px; height: 24px; padding: 1px; cursor: pointer; }
+
 .optional-badge {
   font-size: 10px;
   font-weight: 400;

@@ -10,38 +10,62 @@ function bounded(value, fallback, min, max) {
         ? Math.min(max, Math.max(min, value)) : fallback;
 }
 
-/** Normalize the IPC appearance too; font strings and colors never become arbitrary CSS. */
-export function normalizeDesktopSubtitleAppearance(appearance = {}) {
-    const value = appearance && typeof appearance === 'object' ? appearance : {};
+export const DESKTOP_SUBTITLE_MAX_TURNS = 5;
+
+export function normalizeDesktopSubtitleMaxTurns(value) {
+    return Math.round(bounded(value, 1, 1, DESKTOP_SUBTITLE_MAX_TURNS));
+}
+
+const defaultStyle = { fontFamily: 'system', fontSize: 32, color: '#fff4a8', align: 'center', bold: true, italic: false };
+
+function normalizeStyle(value, fallback) {
     return {
-        opacity: bounded(value.opacity, 1, 0.2, 1),
-        fontFamily: Object.hasOwn(DESKTOP_SUBTITLE_FONT_FAMILIES, value.fontFamily) ? value.fontFamily : 'system',
-        fontSize: Math.round(bounded(value.fontSize, 32, 16, 64)),
-        color: typeof value.color === 'string' && /^#[\da-f]{6}$/i.test(value.color) ? value.color.toLowerCase() : '#fff4a8',
-        bold: value.bold !== false,
-        italic: value.italic === true,
+        fontFamily: Object.hasOwn(DESKTOP_SUBTITLE_FONT_FAMILIES, value.fontFamily) ? value.fontFamily : fallback.fontFamily,
+        fontSize: Math.round(bounded(value.fontSize, fallback.fontSize, 16, 64)),
+        color: typeof value.color === 'string' && /^#[\da-f]{6}$/i.test(value.color) ? value.color.toLowerCase() : fallback.color,
+        align: ['left', 'center', 'right'].includes(value.align) ? value.align : fallback.align,
+        bold: typeof value.bold === 'boolean' ? value.bold : fallback.bold,
+        italic: typeof value.italic === 'boolean' ? value.italic : fallback.italic,
+    };
+}
+
+/** Accept older snapshots with one shared style as well as per-speaker styles. */
+export function normalizeDesktopSubtitleAppearance(appearance) {
+    const value = appearance ?? {};
+    const self = normalizeStyle(value.self ?? value, defaultStyle);
+    const peer = normalizeStyle(value.peer ?? {}, self);
+    return { opacity: bounded(value.opacity, 1, 0.2, 1), self, peer };
+}
+
+function readStyle(settings, prefix) {
+    return {
+        fontFamily: settings[prefix + '_font_family'],
+        fontSize: settings[prefix + '_font_size'],
+        color: settings[prefix + '_font_color'],
+        align: settings[prefix + '_align'],
+        bold: settings[prefix + '_font_bold'],
+        italic: settings[prefix + '_font_italic'],
     };
 }
 
 export function readDesktopSubtitleAppearance(settings = {}) {
     return normalizeDesktopSubtitleAppearance({
         opacity: settings.desktop_subtitle_opacity,
-        fontFamily: settings.desktop_subtitle_font_family,
-        fontSize: settings.desktop_subtitle_font_size,
-        color: settings.desktop_subtitle_font_color,
-        bold: settings.desktop_subtitle_font_bold,
-        italic: settings.desktop_subtitle_font_italic,
+        self: readStyle(settings, 'desktop_subtitle'),
+        peer: readStyle(settings, 'desktop_subtitle_peer'),
     });
 }
 
-/** Prefer fewer complete lines before reducing an oversized font to fit the window. */
-export function desktopSubtitleTextLayout({ fontSize = 32, availableHeight = 136, bilingual = false } = {}) {
-    const requestedSize = bounded(fontSize, 32, 16, 64);
-    const height = typeof availableHeight === 'number' && Number.isFinite(availableHeight) ? Math.max(1, availableHeight) : 136;
-    const sourceRatio = bilingual ? 0.78 : 0;
-    const gap = bilingual ? Math.min(5, height / 10) : 0;
-    let lines = 2;
-    if (requestedSize * 1.32 * (lines + sourceRatio) + gap > height) lines = 1;
-    const size = Math.min(requestedSize, (height - gap) / (1.32 * (lines + sourceRatio)));
-    return { fontSize: size, sourceFontSize: size * 0.78, lines, gap };
+/** Materialize the previous shared style before either speaker's controls can edit it. */
+export function migrateDesktopSubtitleSettings(settings) {
+    const { peer } = readDesktopSubtitleAppearance(settings);
+    return {
+        ...settings,
+        desktop_subtitle_peer_font_family: peer.fontFamily,
+        desktop_subtitle_peer_font_size: peer.fontSize,
+        desktop_subtitle_peer_font_color: peer.color,
+        desktop_subtitle_peer_align: peer.align,
+        desktop_subtitle_peer_font_bold: peer.bold,
+        desktop_subtitle_peer_font_italic: peer.italic,
+    };
 }

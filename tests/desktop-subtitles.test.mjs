@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DesktopSubtitles, desktopSubtitlePayload } from '../src/js/desktop-subtitles.js';
 import { initDesktopSubtitleWindow, renderDesktopSubtitle } from '../src/js/desktop-subtitle-window.js';
 import {
-    readDesktopSubtitleAppearance, normalizeDesktopSubtitleAppearance, desktopSubtitleTextLayout,
+    readDesktopSubtitleAppearance, normalizeDesktopSubtitleAppearance,
 } from '../src/js/desktop-subtitle-appearance.js';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -13,73 +13,81 @@ const deferred = () => {
     return { resolve, reject, promise };
 };
 const enabled = { desktop_subtitle_enabled: true };
-const defaultAppearance = { opacity: 1, fontFamily: 'system', fontSize: 32, color: '#fff4a8', bold: true, italic: false };
+const defaultSpeakerStyle = { fontFamily: 'system', fontSize: 32, color: '#fff4a8', align: 'center', bold: true, italic: false };
+const defaultAppearance = { opacity: 1, self: defaultSpeakerStyle, peer: { ...defaultSpeakerStyle } };
 const payloadDefaults = { locked: false, appearance: defaultAppearance };
 const self = { id: 'self', original: '我说的话', translation: 'What I said', direction: 'outbound', status: 'translated' };
 const peer = { id: 'peer', original: 'Your words', translation: '对方的话', direction: 'inbound', status: 'translated' };
 
+const both = { ...enabled, desktop_subtitle_speaker: 'both' };
+const row = (speaker, original, translation) => ({ speaker, original, translation });
+
 test('desktop subtitles default off and independently select original, translation or both', () => {
-    assert.deepEqual(desktopSubtitlePayload({}, { segments: [self] }), {
-        ...payloadDefaults, enabled: false, original: '', translation: '', speaker: '',
-    });
-    assert.deepEqual(desktopSubtitlePayload(enabled, { segments: [self] }), {
-        ...payloadDefaults, enabled: true, original: self.original, translation: self.translation, speaker: '我',
-    });
-    assert.equal(desktopSubtitlePayload({ ...enabled, desktop_subtitle_content: 'original' }, { segments: [self] }).translation, '');
-    assert.equal(desktopSubtitlePayload({ ...enabled, desktop_subtitle_content: 'translation' }, { segments: [self] }).original, '');
-    assert.equal(desktopSubtitlePayload({ ...enabled, desktop_subtitle_content: 'invalid' }, { segments: [self] }).translation, self.translation);
-});
-
-test('duplex speaker filtering keeps IDs in recognition order when older source text arrives late', () => {
-    const snapshot = { segments: [self, peer, { ...self, id: 'new-self', original: '新句子', translation: 'New sentence' }] };
-    assert.equal(desktopSubtitlePayload(enabled, snapshot).original, '新句子');
-    assert.equal(desktopSubtitlePayload({ ...enabled, desktop_subtitle_speaker: 'peer' }, snapshot).original, peer.original);
-    snapshot.segments[0].original = '较早的原文晚到';
-    assert.equal(desktopSubtitlePayload(enabled, snapshot).original, '新句子');
-    snapshot.segments.push({ ...peer, id: 'new-peer', original: 'Latest peer', translation: '最新对方' });
-    assert.equal(desktopSubtitlePayload({ ...enabled, desktop_subtitle_speaker: 'both' }, snapshot).original, 'Latest peer');
-});
-
-test('single-input identity follows capture source and mixed capture never guesses self or peer', () => {
-    const segment = { original: 'source', translation: 'target' };
-    assert.equal(desktopSubtitlePayload(enabled, { segments: [segment], audioSource: 'microphone' }).speaker, '我');
-    assert.equal(desktopSubtitlePayload(enabled, { segments: [segment], audioSource: 'system' }).original, '');
-    assert.equal(desktopSubtitlePayload({ ...enabled, desktop_subtitle_speaker: 'peer' }, { segments: [segment], audioSource: 'system' }).speaker, '对方');
-    assert.equal(desktopSubtitlePayload(enabled, { segments: [segment], audioSource: 'both' }).original, '');
-    assert.equal(desktopSubtitlePayload({ ...enabled, desktop_subtitle_speaker: 'both' }, { segments: [segment], audioSource: 'both' }).speaker, '混合音频');
-});
-
-test('retained segments preserve speaker identity when the next capture changes audio source', () => {
-    const oldPeer = { original: 'Earlier peer', translation: '之前对方', audioSource: 'system' };
-    const oldSelf = { original: '之前自己', translation: 'Earlier self', audioSource: 'microphone' };
-    const microphone = { segments: [oldPeer], audioSource: 'microphone' };
-    assert.equal(desktopSubtitlePayload(enabled, microphone).original, '');
-    assert.equal(desktopSubtitlePayload({ ...enabled, desktop_subtitle_speaker: 'peer' }, microphone).speaker, '对方');
-    const system = { segments: [oldSelf], audioSource: 'system' };
-    assert.equal(desktopSubtitlePayload(enabled, system).speaker, '我');
-    assert.equal(desktopSubtitlePayload({ ...enabled, desktop_subtitle_speaker: 'peer' }, system).original, '');
-    const mixed = { segments: [{ ...oldSelf, audioSource: 'both' }], audioSource: 'microphone' };
-    assert.equal(desktopSubtitlePayload(enabled, mixed).original, '');
-    assert.equal(desktopSubtitlePayload({ ...enabled, desktop_subtitle_speaker: 'both' }, mixed).speaker, '混合音频');
-    assert.equal(desktopSubtitlePayload(enabled, { segments: [{ ...self, audioSource: 'system' }] }).speaker, '我',
-        'explicit duplex direction remains authoritative');
-});
-
-test('live provisional text keeps source and target roles and clearing it restores the last final', () => {
-    const snapshot = { audioSource: 'microphone', segments: [{ original: 'old', translation: '旧句子' }],
-        provider: 'openai', provisionalText: 'new translation', sourceProvisionalText: 'new source' };
+    const snapshot = { segments: [self] };
+    assert.deepEqual(desktopSubtitlePayload({}, snapshot), { ...payloadDefaults, enabled: false, rows: [] });
     assert.deepEqual(desktopSubtitlePayload(enabled, snapshot), {
-        ...payloadDefaults, enabled: true, original: 'new source', translation: 'new translation', speaker: '我',
+        ...payloadDefaults, enabled: true, rows: [row('我', self.original, self.translation)],
     });
-    assert.equal(desktopSubtitlePayload(enabled, { ...snapshot, provider: 'soniox' }).original, 'new translation');
-    assert.equal(desktopSubtitlePayload(enabled, { ...snapshot, provider: 'soniox' }).translation, '');
-    assert.equal(desktopSubtitlePayload(enabled, { ...snapshot, provisionalText: '', sourceProvisionalText: '' }).translation, '旧句子');
+    assert.deepEqual(desktopSubtitlePayload({ ...enabled, desktop_subtitle_content: 'original' }, snapshot).rows,
+        [row('我', self.original, '')]);
+    assert.deepEqual(desktopSubtitlePayload({ ...enabled, desktop_subtitle_content: 'translation' }, snapshot).rows,
+        [row('我', '', self.translation)]);
+    assert.deepEqual(desktopSubtitlePayload({ ...enabled, desktop_subtitle_content: 'invalid' }, snapshot).rows,
+        [row('我', self.original, self.translation)]);
 });
 
-test('Qwen provisional source/translation segments are filtered together', () => {
-    const snapshot = { segments: [self, { ...peer, status: 'provisional' }], provider: 'qwen' };
-    assert.equal(desktopSubtitlePayload(enabled, snapshot).original, self.original);
-    assert.equal(desktopSubtitlePayload({ ...enabled, desktop_subtitle_speaker: 'peer' }, snapshot).translation, peer.translation);
+test('both overlapping speakers keep their latest turn while older corrections remain in recognition order', () => {
+    const firstSelf = { ...self };
+    const snapshot = { segments: [firstSelf, peer, { ...self, id: 'new-self', original: '新句子', translation: 'New sentence' }] };
+    assert.deepEqual(desktopSubtitlePayload(both, snapshot).rows, [
+        row('对方', peer.original, peer.translation), row('我', '新句子', 'New sentence'),
+    ]);
+    firstSelf.original = '较早的原文晚到';
+    assert.equal(desktopSubtitlePayload(enabled, snapshot).rows[0].original, '新句子');
+    assert.deepEqual(desktopSubtitlePayload({ ...both, desktop_subtitle_max_turns: 2 }, snapshot).rows, [
+        row('我', '较早的原文晚到', self.translation), row('对方', peer.original, peer.translation),
+        row('我', '新句子', 'New sentence'),
+    ]);
+});
+
+test('turn bounds apply to visible turns per side and updates with missing text do not hide eligible history', () => {
+    const snapshot = { segments: [peer, ...Array.from({ length: 7 }, (_, i) =>
+        ({ ...self, original: String(i), translation: i < 3 ? 'T' + i : '' }))] };
+    const originals = options => desktopSubtitlePayload({ ...both, ...options }, snapshot).rows.map(r => r.original);
+    assert.deepEqual(originals({ desktop_subtitle_max_turns: 88 }), [peer.original, '2', '3', '4', '5', '6']);
+    for (const invalid of [0, -4, 'bad', NaN]) {
+        assert.deepEqual(originals({ desktop_subtitle_max_turns: invalid }), [peer.original, '6']);
+    }
+    assert.deepEqual(desktopSubtitlePayload({ ...enabled, desktop_subtitle_content: 'translation', desktop_subtitle_max_turns: 2 },
+        snapshot).rows, [row('我', '', 'T1'), row('我', '', 'T2')]);
+});
+
+test('single-input and retained speaker identities follow capture source, with mixed input never assigned to either side', () => {
+    const snapshot = { segments: [{ original: 'earlier peer', audioSource: 'system' },
+        { original: 'mixed audio', audioSource: 'both' }, { original: 'now speaking' }], audioSource: 'microphone' };
+    assert.deepEqual(desktopSubtitlePayload(enabled, snapshot).rows, [row('我', 'now speaking', '')]);
+    assert.deepEqual(desktopSubtitlePayload({ ...enabled, desktop_subtitle_speaker: 'peer' }, snapshot).rows,
+        [row('对方', 'earlier peer', '')]);
+    assert.deepEqual(desktopSubtitlePayload(both, snapshot).rows,
+        [row('对方', 'earlier peer', ''), row('混合音频', 'mixed audio', ''), row('我', 'now speaking', '')]);
+    assert.deepEqual(desktopSubtitlePayload(enabled, { segments: [{ ...self, audioSource: 'system' }] }).rows,
+        [row('我', self.original, self.translation)], 'explicit duplex direction remains authoritative');
+    assert.deepEqual(desktopSubtitlePayload(enabled, { segments: [{ original: 'undirected' }], audioSource: 'both' }).rows, []);
+});
+
+test('live partials count as a separate turn and never borrow a missing text from a final', () => {
+    const snapshot = { audioSource: 'microphone', segments: [self, peer], provider: 'openai',
+        provisionalText: 'new translation', sourceProvisionalText: 'new source' };
+    assert.deepEqual(desktopSubtitlePayload({ ...both, desktop_subtitle_max_turns: 2 }, snapshot).rows, [
+        row('我', self.original, self.translation), row('对方', peer.original, peer.translation),
+        row('我', 'new source', 'new translation'),
+    ]);
+    assert.deepEqual(desktopSubtitlePayload(enabled, { ...snapshot, sourceProvisionalText: '' }).rows, [
+        row('我', '', 'new translation'),
+    ]);
+    assert.deepEqual(desktopSubtitlePayload(enabled, { ...snapshot, provider: 'soniox' }).rows, [row('我', 'new translation', '')]);
+    assert.deepEqual(desktopSubtitlePayload(enabled, { ...snapshot, provisionalText: '', sourceProvisionalText: '' }).rows,
+        [row('我', self.original, self.translation)]);
 });
 
 test('controller coalesces pending snapshots and serializes IPC so the newest update wins', async () => {
@@ -98,10 +106,12 @@ test('controller coalesces pending snapshots and serializes IPC so the newest up
     first.resolve();
     await flushing;
     assert.equal(writes.length, 2);
-    assert.equal(writes.at(-1).original, 'newest');
+    assert.equal(writes.at(-1).rows[0].original, 'newest');
+    await controller.configure({ ...enabled, desktop_subtitle_max_turns: 2 });
+    assert.deepEqual(writes.at(-1).rows.map(turn => turn.original), [self.original, 'newest']);
     await controller.configure({ ...enabled, desktop_subtitle_content: 'translation' });
-    assert.equal(writes.at(-1).original, '');
-    assert.equal(writes.at(-1).translation, self.translation);
+    assert.equal(writes.at(-1).rows[0].original, '');
+    assert.equal(writes.at(-1).rows[0].translation, self.translation);
     await controller.configure({ ...enabled, desktop_subtitle_enabled: false });
     assert.equal(writes.at(-1).enabled, false);
 });
@@ -116,7 +126,7 @@ test('an update in the native-write completion microtasks cannot be stranded', a
     } });
     await controller.configure(enabled);
     await tick();
-    assert.equal(writes.at(-1).original, self.original);
+    assert.equal(writes.at(-1).rows[0].original, self.original);
     assert.equal(writes.length, 2);
 });
 
@@ -128,64 +138,54 @@ test('controller copies transcript state and clear removes old subtitles before 
     await controller.update({ segments: [segment] });
     segment.original = 'unexpected mutation';
     await controller.configure({ ...enabled, desktop_subtitle_content: 'original' });
-    assert.equal(writes.at(-1).original, self.original);
+    assert.equal(writes.at(-1).rows[0].original, self.original);
     await controller.clear();
-    assert.deepEqual(writes.at(-1), { ...payloadDefaults, enabled: true, original: '', translation: '', speaker: '' });
+    assert.deepEqual(writes.at(-1).rows, []);
 });
 
-test('appearance defaults and malformed values are safe and independent from main transcript settings', () => {
-    assert.deepEqual(readDesktopSubtitleAppearance(), defaultAppearance);
+test('appearance defaults are independent of the main window and validate each speaker style', () => {
     assert.deepEqual(readDesktopSubtitleAppearance({ overlay_opacity: 0.2, font_size: 140 }), defaultAppearance);
-    assert.deepEqual(readDesktopSubtitleAppearance({
-        desktop_subtitle_opacity: -4,
-        desktop_subtitle_font_family: 'serif; background:url(https://example.com)',
-        desktop_subtitle_font_size: Infinity,
-        desktop_subtitle_font_color: 'red; opacity:0',
-        desktop_subtitle_font_bold: false,
-        desktop_subtitle_font_italic: true,
-    }), { ...defaultAppearance, opacity: 0.2, bold: false, italic: true });
-    assert.deepEqual(normalizeDesktopSubtitleAppearance({ opacity: 7, fontSize: 99, fontFamily: 'mono', color: '#Aa12Ff' }), {
-        ...defaultAppearance, opacity: 1, fontSize: 64, fontFamily: 'mono', color: '#aa12ff',
-    });
-    assert.equal(normalizeDesktopSubtitleAppearance({ fontSize: -7, fontFamily: '__proto__' }).fontSize, 16);
-    assert.equal(normalizeDesktopSubtitleAppearance({ fontFamily: '__proto__' }).fontFamily, 'system');
     assert.deepEqual(normalizeDesktopSubtitleAppearance(null), defaultAppearance);
+    const appearance = normalizeDesktopSubtitleAppearance({
+        opacity: -4,
+        peer: { fontFamily: 'serif', fontSize: 99, color: '#Aa12Ff', align: 'right', bold: false, italic: true },
+        self: { fontFamily: '__proto__', fontSize: Infinity, color: 'red; opacity:0', align: 'url(x)' },
+    });
+    assert.equal(appearance.opacity, 0.2);
+    assert.deepEqual(appearance.peer, { fontFamily: 'serif', fontSize: 64, color: '#aa12ff', align: 'right', bold: false, italic: true });
+    assert.deepEqual(appearance.self, defaultSpeakerStyle);
 });
 
-test('font changes and locking update retained text immediately and survive clear', async () => {
+test('existing desktop settings supply initial styles for both speakers', () => {
+    const oldSettings = { desktop_subtitle_opacity: 0.45, desktop_subtitle_font_size: 48,
+        desktop_subtitle_font_color: '#AA11FF', desktop_subtitle_font_family: 'serif',
+        desktop_subtitle_font_bold: false, desktop_subtitle_font_italic: true };
+    const style = { color: '#aa11ff', fontSize: 48, fontFamily: 'serif', bold: false, italic: true, align: 'center' };
+    assert.deepEqual(readDesktopSubtitleAppearance(oldSettings), { opacity: 0.45, self: style, peer: style });
+});
+
+test('independent speaker styles and locking update retained rows immediately and survive clear', async () => {
     const writes = [];
     const controller = new DesktopSubtitles({ invoke: async (_, { payload }) => { writes.push(payload); } });
     await controller.configure(enabled);
-    await controller.update({ segments: [self] });
-    const settings = { ...enabled, desktop_subtitle_locked: true, desktop_subtitle_opacity: 0.35,
-        desktop_subtitle_font_family: 'serif', desktop_subtitle_font_size: 48,
-        desktop_subtitle_font_color: '#00aaff', desktop_subtitle_font_bold: false, desktop_subtitle_font_italic: true };
+    await controller.update({ segments: [self, peer] });
+    const settings = { ...enabled, desktop_subtitle_speaker: 'both', desktop_subtitle_locked: true, desktop_subtitle_opacity: 0.35,
+        desktop_subtitle_font_family: 'serif', desktop_subtitle_font_size: 48, desktop_subtitle_align: 'right',
+        desktop_subtitle_font_color: '#00aaff', desktop_subtitle_font_bold: false, desktop_subtitle_font_italic: true,
+        desktop_subtitle_peer_font_size: 16, desktop_subtitle_peer_font_family: 'mono',
+        desktop_subtitle_peer_font_color: '#ffffff', desktop_subtitle_peer_align: 'left',
+        desktop_subtitle_peer_font_bold: true, desktop_subtitle_peer_font_italic: false };
+    const appearance = { opacity: 0.35,
+        peer: { fontFamily: 'mono', fontSize: 16, color: '#ffffff', bold: true, italic: false, align: 'left' },
+        self: { fontFamily: 'serif', fontSize: 48, color: '#00aaff', bold: false, italic: true, align: 'right' } };
     await controller.configure(settings);
-    assert.equal(writes.at(-1).original, self.original);
+    assert.deepEqual(writes.at(-1).rows.map(row => row.original), [self.original, peer.original]);
     assert.equal(writes.at(-1).locked, true);
-    assert.deepEqual(writes.at(-1).appearance, { opacity: 0.35, fontFamily: 'serif', fontSize: 48,
-        color: '#00aaff', bold: false, italic: true });
+    assert.deepEqual(writes.at(-1).appearance, appearance);
     await controller.clear();
-    assert.equal(writes.at(-1).original, '');
+    assert.deepEqual(writes.at(-1).rows, []);
     assert.equal(writes.at(-1).locked, true);
-    assert.equal(writes.at(-1).appearance.fontSize, 48);
-});
-
-test('large font layout keeps complete source and translation lines within the available window height', () => {
-    for (const availableHeight of [40, 66, 80, 110, 136, 250]) {
-        for (const fontSize of [16, 32, 48, 64]) {
-            for (const bilingual of [false, true]) {
-                const layout = desktopSubtitleTextLayout({ fontSize, availableHeight, bilingual });
-                const actualHeight = layout.fontSize * 1.32 * layout.lines
-                    + (bilingual ? layout.sourceFontSize * 1.32 + layout.gap : 0);
-                assert.ok(actualHeight <= availableHeight + 0.001, `fit ${fontSize}px in ${availableHeight}px`);
-                assert.ok(layout.fontSize <= fontSize);
-                assert.ok(layout.lines === 1 || layout.lines === 2);
-            }
-        }
-    }
-    assert.equal(desktopSubtitleTextLayout({ fontSize: 64, availableHeight: 136 }).fontSize, 64);
-    assert.equal(desktopSubtitleTextLayout({ fontSize: 32, availableHeight: 136, bilingual: true }).fontSize, 32);
+    assert.deepEqual(writes.at(-1).appearance, appearance);
 });
 
 test('failed native writes report once, retry identical snapshots and recover for later changes', async () => {
@@ -203,7 +203,7 @@ test('failed native writes report once, retry identical snapshots and recover fo
     failing = false;
     await controller.configure(enabled);
     await controller.update({ segments: [self] });
-    assert.equal(writes.at(-1).original, self.original);
+    assert.equal(writes.at(-1).rows[0].original, self.original);
     failing = true;
     await controller.clear();
     assert.equal(errors.length, 2);
@@ -211,54 +211,101 @@ test('failed native writes report once, retry identical snapshots and recover fo
 
 function documentFixture() {
     const elements = new Map();
-    const doc = { getElementById(id) {
-        if (!elements.has(id)) elements.set(id, {
-            textContent: '', hidden: false, classes: new Set(), events: {},
-            style: { setProperty(name, value) { this[name] = value; } },
-            classList: { toggle(key, value) { const classes = elements.get(id).classes; if (value) classes.add(key); else classes.delete(key); } },
-            addEventListener(event, callback) { this.events[event] = callback; },
-            set innerHTML(_) { throw new Error('Recognition text must not become HTML'); },
-        });
-        return elements.get(id);
-    } };
-    return { doc, element: id => doc.getElementById(id) };
+    const doc = {
+        createElement() {
+            const classes = new Set();
+            return {
+                textContent: '', hidden: false, classes, events: {}, children: [],
+                scrollHeight: 0, scrollTop: 0, clientHeight: 0,
+                style: { setProperty(name, value) { this[name] = value; } },
+                classList: { toggle(key, value) { if (value) classes.add(key); else classes.delete(key); } },
+                addEventListener(event, callback) { this.events[event] = callback; },
+                append(child) { child.parent = this; this.children.push(child); },
+                remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); },
+                get firstElementChild() { return this.children[0]; },
+                get lastElementChild() { return this.children.at(-1); },
+                set innerHTML(_) { throw new Error('Recognition text must not become HTML'); },
+            };
+        },
+        getElementById(id) {
+            if (!elements.has(id)) elements.set(id, doc.createElement());
+            return elements.get(id);
+        },
+    };
+    for (const id of ['subtitle-self', 'subtitle-peer', 'subtitle-mixed']) {
+        const lane = doc.getElementById(id);
+        lane.hidden = true;
+        const scroller = doc.createElement();
+        scroller.append(doc.createElement());
+        lane.append(scroller);
+    }
+    const scroller = side => doc.getElementById(`subtitle-${side}`).lastElementChild;
+    return { doc, element: id => doc.getElementById(id), scroller, history: side => scroller(side).firstElementChild };
 }
 
-test('native overlay renders speech as text and toggles the requested lines', () => {
+test('native overlay renders each side and its context as text, leaving a reader at their scroll position', () => {
     const f = documentFixture();
-    renderDesktopSubtitle(f.doc, { original: '<img src=x onerror=alert(1)>', translation: '译文', speaker: '我' });
-    assert.equal(f.element('subtitle-original').textContent, '<img src=x onerror=alert(1)>');
-    assert.equal(f.element('subtitle-lines').classes.has('bilingual'), true);
+    const rows = [
+        { speaker: '我', original: '<img src=x onerror=alert(1)>', translation: '译文' },
+        { speaker: '对方', original: 'Hello' },
+        { speaker: '我', translation: 'only translation' },
+    ];
+    renderDesktopSubtitle(f.doc, { rows });
+    const mine = f.history('self'), theirs = f.history('peer');
+    assert.equal(f.element('subtitle-self').hidden, false);
+    assert.equal(f.element('subtitle-peer').hidden, false);
+    assert.equal(f.element('subtitle-mixed').hidden, true);
+    assert.equal(mine.children.length, 2);
+    assert.equal(mine.children[0].firstElementChild.textContent, rows[0].original);
+    assert.equal(mine.children[1].firstElementChild.hidden, true);
+    assert.equal(mine.children[1].lastElementChild.textContent, 'only translation');
+    assert.equal(theirs.children[0].firstElementChild.textContent, 'Hello');
     assert.equal(f.element('subtitle-empty').hidden, true);
-    renderDesktopSubtitle(f.doc, { translation: 'only translation' });
-    assert.equal(f.element('subtitle-original').hidden, true);
-    assert.equal(f.element('subtitle-translation').hidden, false);
-    assert.equal(f.element('subtitle-lines').classes.has('bilingual'), false);
+    f.scroller('self').scrollTop = -100;
+    f.scroller('peer').scrollTop = 0;
+    rows[1].translation = '你好';
+    renderDesktopSubtitle(f.doc, { rows });
+    assert.equal(f.scroller('self').scrollTop, -100, 'the other side updating preserves manual scrollback');
+    assert.equal(f.scroller('peer').scrollTop, 0, 'a live column follows new text to the bottom');
+    renderDesktopSubtitle(f.doc, { rows, locked: true });
+    assert.equal(f.scroller('self').scrollTop, 0, 'locking returns to the live edge');
+    assert.equal(theirs.children[0].lastElementChild.textContent, '你好');
     renderDesktopSubtitle(f.doc, {});
     assert.equal(f.element('subtitle-empty').hidden, false);
+    assert.equal(mine.children.length, 0);
+    assert.equal(theirs.children.length, 0);
 });
 
-test('native overlay safely applies font, opacity and lock state without dimming its controls', () => {
+test('native overlay applies the speaker style to each column and preserves controls at full opacity', () => {
     const f = documentFixture();
-    renderDesktopSubtitle(f.doc, { original: '原文', translation: 'Translation', locked: true,
-        appearance: { opacity: 0.25, fontFamily: 'mono', fontSize: 64, color: '#12ab34', bold: false, italic: true } });
-    const style = f.element('subtitle-lines').style;
-    assert.equal(style.opacity, '0.25');
-    assert.equal(style['--subtitle-font-weight'], '400');
-    assert.equal(style['--subtitle-font-style'], 'italic');
-    assert.equal(style['--subtitle-font-color'], '#12ab34');
-    assert.match(style['--subtitle-font-family'], /Consolas/);
-    assert.ok(Number.parseFloat(style['--subtitle-font-size']) < 64, 'large bilingual text fits the small window');
-    assert.equal(f.element('subtitle-lines').classes.has('one-line'), true);
+    renderDesktopSubtitle(f.doc, { rows: [
+        { speaker: '我', original: '原文', translation: 'Translation' },
+        { speaker: '对方', original: 'Hi', translation: '你好' },
+        { speaker: '混合音频', original: 'Mixed source' },
+    ], locked: true, appearance: { opacity: 0.25,
+        self: { fontFamily: 'mono', fontSize: 64, color: '#12ab34', align: 'right', bold: false, italic: true },
+        peer: { fontFamily: 'serif', fontSize: 48, color: '#ffeedd', align: 'left', bold: true, italic: false } } });
+    const mine = f.element('subtitle-self').style;
+    const theirs = f.element('subtitle-peer').style;
+    assert.equal(f.element('subtitle-lines').style.opacity, '0.25');
+    assert.equal(mine['--subtitle-weight'], '400');
+    assert.equal(mine['--subtitle-style'], 'italic');
+    assert.equal(mine['--subtitle-color'], '#12ab34');
+    assert.equal(mine['--subtitle-align'], 'right');
+    assert.match(mine['--subtitle-font-family'], /Consolas/);
+    assert.equal(mine['--subtitle-font-size'], '64px');
+    assert.equal(theirs['--subtitle-font-size'], '48px');
+    assert.equal(theirs['--subtitle-color'], '#ffeedd');
+    assert.equal(theirs['--subtitle-align'], 'left');
+    assert.equal(f.element('subtitle-mixed').style['--subtitle-font-size'], '64px');
     assert.equal(f.element('subtitle-controls').style.opacity, undefined);
     assert.equal(f.element('subtitle-controls').hidden, true);
     assert.equal(f.element('desktop-subtitle').classes.has('is-locked'), true);
-    renderDesktopSubtitle(f.doc, { translation: 'Unlocked', appearance: { fontFamily: 'url(unsafe)', color: 'red;' } });
+    renderDesktopSubtitle(f.doc, { appearance: { peer: { fontFamily: 'url(unsafe)', color: 'red;' } } });
     assert.equal(f.element('subtitle-controls').hidden, false);
     assert.equal(f.element('desktop-subtitle').classes.has('is-locked'), false);
-    assert.equal(style['--subtitle-font-color'], '#fff4a8');
-    assert.equal(f.element('subtitle-lines').classes.has('one-line'), false);
-    assert.doesNotMatch(style['--subtitle-font-family'], /url/);
+    assert.equal(theirs['--subtitle-color'], '#fff4a8');
+    assert.doesNotMatch(theirs['--subtitle-font-family'], /url/);
 });
 
 test('native overlay subscribes before initial read and never replaces a newer push with stale cached text', async () => {
@@ -273,10 +320,10 @@ test('native overlay subscribes before initial read and never replaces a newer p
     }) } };
     const ready = initDesktopSubtitleWindow({ doc: f.doc, tauri });
     await tick();
-    onUpdate({ payload: { original: 'newest' } });
-    initial.resolve({ original: 'old cache' });
+    onUpdate({ payload: { rows: [{ speaker: '我', original: 'newest' }] } });
+    initial.resolve({ rows: [{ speaker: '我', original: 'old cache' }] });
     await ready;
-    assert.equal(f.element('subtitle-original').textContent, 'newest');
+    assert.equal(f.history('self').children[0].firstElementChild.textContent, 'newest');
     f.element('subtitle-close').events.click();
     await tick();
     assert.equal(calls.at(-1), 'close_desktop_subtitle');
@@ -284,6 +331,10 @@ test('native overlay subscribes before initial read and never replaces a newer p
     await tick();
     assert.equal(calls.at(-1), 'drag');
     f.element('desktop-subtitle').events.pointerdown({ button: 0, target: { closest: () => ({}) } });
+    await tick();
+    f.element('desktop-subtitle').events.pointerdown({ button: 0, target: {
+        closest: () => null, classList: { contains: name => name === 'subtitle-history' },
+    } });
     await tick();
     assert.equal(calls.filter(call => call === 'drag').length, 1);
 });
@@ -293,8 +344,8 @@ test('a saved lock blocks dragging and controls; unlocked hover lock invokes nat
     let onUpdate;
     const tauri = { core: { invoke: async command => {
         calls.push(command);
-        if (command === 'get_desktop_subtitle') return { original: 'Saved locked subtitle', locked: true };
-        if (command === 'lock_desktop_subtitle') onUpdate({ payload: { original: 'Locked again', locked: true } });
+        if (command === 'get_desktop_subtitle') return { rows: [{ speaker: '我', original: 'Saved locked subtitle' }], locked: true };
+        if (command === 'lock_desktop_subtitle') onUpdate({ payload: { rows: [{ speaker: '我', original: 'Locked again' }], locked: true } });
     } }, window: { getCurrentWindow: () => ({
         listen: async (_, callback) => { onUpdate = callback; },
         startDragging: async () => { calls.push('drag'); },
@@ -305,7 +356,7 @@ test('a saved lock blocks dragging and controls; unlocked hover lock invokes nat
     f.element('subtitle-close').events.click();
     await f.element('subtitle-lock').events.click();
     assert.deepEqual(calls, ['get_desktop_subtitle']);
-    onUpdate({ payload: { original: 'Unlocked', locked: false } });
+    onUpdate({ payload: { rows: [{ speaker: '我', original: 'Unlocked' }], locked: false } });
     assert.equal(f.element('subtitle-controls').hidden, false);
     await f.element('subtitle-lock').events.click();
     assert.equal(calls.at(-1), 'lock_desktop_subtitle');

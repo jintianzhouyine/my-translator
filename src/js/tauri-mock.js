@@ -38,12 +38,20 @@ if (!window.__TAURI__ && location.port === '3111') {
         desktop_subtitle_enabled: false,
         desktop_subtitle_content: 'both',
         desktop_subtitle_speaker: 'self',
+        desktop_subtitle_max_turns: 1,
         desktop_subtitle_opacity: 1,
+        desktop_subtitle_align: 'center',
         desktop_subtitle_font_family: 'system',
         desktop_subtitle_font_size: 32,
         desktop_subtitle_font_color: '#fff4a8',
         desktop_subtitle_font_bold: true,
         desktop_subtitle_font_italic: false,
+        desktop_subtitle_peer_font_family: 'system',
+        desktop_subtitle_peer_font_size: 32,
+        desktop_subtitle_peer_font_color: '#fff4a8',
+        desktop_subtitle_peer_font_bold: true,
+        desktop_subtitle_peer_font_italic: false,
+        desktop_subtitle_peer_align: 'center',
         desktop_subtitle_locked: false,
     };
 
@@ -51,7 +59,7 @@ if (!window.__TAURI__ && location.port === '3111') {
     const subtitleChannel = new BroadcastChannel(subtitleKey);
     const mockListeners = new Map();
     let subtitlePreview = null;
-    let subtitleSnapshot = { enabled: false, original: '', translation: '', speaker: '' };
+    let subtitleSnapshot = { enabled: false, rows: [] };
     const emitMock = (event, payload) => {
         for (const callback of mockListeners.get(event) || []) callback({ payload });
     };

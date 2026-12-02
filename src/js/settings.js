@@ -2,6 +2,8 @@
  * Settings Manager — handles loading/saving settings via Tauri IPC
  */
 
+import { migrateDesktopSubtitleSettings } from './desktop-subtitle-appearance.js';
+
 const { invoke } = window.__TAURI__.core;
 
 // Default settings shape
@@ -39,7 +41,9 @@ const DEFAULT_SETTINGS = {
   desktop_subtitle_enabled: false,
   desktop_subtitle_content: 'both',
   desktop_subtitle_speaker: 'self',
+  desktop_subtitle_max_turns: 1,
   desktop_subtitle_opacity: 1,
+  desktop_subtitle_align: 'center',
   desktop_subtitle_font_family: 'system',
   desktop_subtitle_font_size: 32,
   desktop_subtitle_font_color: '#fff4a8',
@@ -78,7 +82,7 @@ const DEFAULT_SETTINGS = {
 
 class SettingsManager {
   constructor() {
-    this.settings = { ...DEFAULT_SETTINGS };
+    this.settings = migrateDesktopSubtitleSettings(DEFAULT_SETTINGS);
     this._listeners = [];
     this._saveTail = Promise.resolve();
   }
@@ -89,10 +93,10 @@ class SettingsManager {
   async load() {
     try {
       const settings = await invoke('get_settings');
-      this.settings = { ...DEFAULT_SETTINGS, ...settings };
+      this.settings = migrateDesktopSubtitleSettings({ ...DEFAULT_SETTINGS, ...settings });
     } catch (err) {
       console.error('Failed to load settings:', err);
-      this.settings = { ...DEFAULT_SETTINGS };
+      this.settings = migrateDesktopSubtitleSettings(DEFAULT_SETTINGS);
     }
     this._notify();
     return this.settings;

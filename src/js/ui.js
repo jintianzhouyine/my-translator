@@ -11,6 +11,7 @@
  */
 
 import { languageName } from './locale.js';
+import { retainDesktopSubtitleContext } from './desktop-subtitles.js';
 
 export class TranscriptUI {
     constructor(container) {
@@ -23,6 +24,8 @@ export class TranscriptUI {
 
         // Segments: each has { original, translation, status, speaker, language, confidence }
         this.segments = [];
+        this._desktopSegments = [];
+        this._nextOriginalIndex = 0;
         // sessionLog: parallel array — never trimmed, holds complete session history
         this.sessionLog = [];
         this.provisionalText = '';
@@ -91,18 +94,9 @@ export class TranscriptUI {
             createdAt: Date.now(),
             audioSource: this.audioSource,
         };
-        this.segments.push(seg);
-        // Also push a separate copy to sessionLog (never trimmed)
-        this.sessionLog.push({
-            original: text,
-            translation: null,
-            status: 'original',
-            speaker: speaker || null,
-            language: language || null,
-            confidence: this.lastConfidence,
-            createdAt: seg.createdAt,
-            audioSource: seg.audioSource,
-        });
+        this._appendSegment(seg);
+        // Keep the same utterance for FIFO translation, even if the main view trims it.
+        this.sessionLog.push(seg);
         if (speaker) this.currentSpeaker = speaker;
         if (language) this.currentLanguage = language;
         this._cleanupStaleOriginals();
@@ -113,18 +107,19 @@ export class TranscriptUI {
      * Apply translation to the oldest untranslated segment
      */
     addTranslation(text) {
-        const seg = this.segments.find(s => s.status === 'original');
+        // The session log includes source turns trimmed from either display. Advance
+        // once through each entry so long meetings do not rescan their full history.
+        let seg;
+        while (this._nextOriginalIndex < this.sessionLog.length) {
+            const entry = this.sessionLog[this._nextOriginalIndex++];
+            if (entry.status === 'original') {
+                seg = entry;
+                break;
+            }
+        }
         if (seg) {
             seg.translation = text;
             seg.status = 'translated';
-            // Mirror update in sessionLog: find matching entry by createdAt
-            const logSeg = this.sessionLog.find(
-                s => s.status === 'original' && s.createdAt === seg.createdAt
-            );
-            if (logSeg) {
-                logSeg.translation = text;
-                logSeg.status = 'translated';
-            }
         } else {
             const newSeg = {
                 original: '',
@@ -134,7 +129,7 @@ export class TranscriptUI {
                 createdAt: Date.now(),
                 audioSource: this.audioSource,
             };
-            this.segments.push(newSeg);
+            this._appendSegment(newSeg);
             this.sessionLog.push({ ...newSeg });
         }
         this._render();
@@ -144,11 +139,12 @@ export class TranscriptUI {
     // the translation. Explicit IDs prevent cross-speaker or cross-direction pairing.
     upsertQwenSegment({ id, original = '', translation = '', direction, speaker, language, isFinal = false }) {
         this._removeListening();
-        let segment = this.segments.find((entry) => entry.id === id);
+        let segment = this.segments.find((entry) => entry.id === id)
+            || this._desktopSegments.find((entry) => entry.id === id);
         const logged = this.sessionLog.find((entry) => entry.id === id);
         if (!segment && !logged) {
             segment = { id, createdAt: Date.now(), confidence: null };
-            this.segments.push(segment);
+            this._appendSegment(segment);
         }
         const value = {
             ...(segment || logged), original, translation, direction, speaker: speaker || null,
@@ -183,8 +179,15 @@ export class TranscriptUI {
     /**
      * Clear provisional text
      */
-    clearProvisional() {
-        this.segments = this.segments.filter((segment) => segment.status !== 'provisional');
+    clearProvisional({ resetPending = false } = {}) {
+        if (resetPending) this._nextOriginalIndex = this.sessionLog.length;
+        const display = this.segments.filter(segment => segment.status !== 'provisional');
+        const desktop = this._desktopSegments.filter(segment => segment.status !== 'provisional');
+        // An idle Stop must preserve the placeholder when only the FIFO was reset.
+        if (resetPending && !this.provisionalText && !this.sourceProvisionalText
+            && display.length === this.segments.length && desktop.length === this._desktopSegments.length) return;
+        this.segments = display;
+        this._desktopSegments = desktop;
         this.provisionalText = '';
         this.provisionalSpeaker = null;
         this.provisionalLanguage = null;
@@ -232,6 +235,8 @@ export class TranscriptUI {
       </div>
     `;
         this.segments = [];
+        this._desktopSegments = [];
+        this._nextOriginalIndex = 0;
         this.sessionLog = [];
         this.provisionalText = '';
         this.provisionalSpeaker = null;
@@ -391,6 +396,7 @@ export class TranscriptUI {
      */
     clearSession() {
         this.sessionLog = [];
+        this._nextOriginalIndex = 0;
     }
 
     /**
@@ -400,6 +406,8 @@ export class TranscriptUI {
     clear() {
         this.container.innerHTML = '';
         this.segments = [];
+        this._desktopSegments = [];
+        this._nextOriginalIndex = this.sessionLog.length;
         this.provisionalText = '';
         this.provisionalSpeaker = null;
         this.provisionalLanguage = null;
@@ -446,9 +454,15 @@ export class TranscriptUI {
         this._notifyChange();
     }
 
+    _appendSegment(segment) {
+        this.segments.push(segment);
+        this._desktopSegments.push(segment);
+    }
+
     _notifyChange() {
+        this._desktopSegments = retainDesktopSubtitleContext(this._desktopSegments, this.audioSource);
         this.onChange?.({
-            segments: this.segments.map(segment => ({ ...segment })),
+            segments: this._desktopSegments.map(segment => ({ ...segment })),
             provisionalText: this.provisionalText,
             sourceProvisionalText: this.sourceProvisionalText,
             provider: this.provider,
@@ -634,21 +648,16 @@ export class TranscriptUI {
         const STALE_MS = 10000; // 10 seconds
         const MAX_PENDING = 3;
 
-        // Remove originals older than STALE_MS
-        this.segments = this.segments.filter(seg => {
-            if (seg.status === 'original' && (now - seg.createdAt) > STALE_MS) {
-                return false; // drop stale
-            }
-            return true;
-        });
-
-        // If still too many pending originals, drop oldest
-        let pending = this.segments.filter(s => s.status === 'original');
-        while (pending.length > MAX_PENDING) {
-            const oldest = pending.shift();
-            const idx = this.segments.indexOf(oldest);
-            if (idx !== -1) this.segments.splice(idx, 1);
+        // A new source after a long pause must not inherit an unanswered old
+        // turn. Recent sources can still be matched after the main view trims them.
+        while (this._nextOriginalIndex < this.sessionLog.length) {
+            const entry = this.sessionLog[this._nextOriginalIndex];
+            if (entry.status === 'original' && now - entry.createdAt <= STALE_MS) break;
+            this._nextOriginalIndex++;
         }
+        const visible = this.segments.filter(seg => seg.status === 'original' && now - seg.createdAt <= STALE_MS)
+            .slice(-MAX_PENDING);
+        this.segments = this.segments.filter(seg => seg.status !== 'original' || visible.includes(seg));
     }
 
     _esc(text) {

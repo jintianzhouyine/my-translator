@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TranscriptUI } from '../src/js/ui.js';
-import { desktopSubtitlePayload } from '../src/js/desktop-subtitles.js';
+import { DesktopSubtitles, desktopSubtitlePayload } from '../src/js/desktop-subtitles.js';
 
 globalThis.window = { __TAURI__: { core: { invoke: async () => {} } } };
 const { SessionStore } = await import('../src/js/session-store.js');
@@ -104,10 +104,111 @@ test('switching capture source retains each sentence identity when desktop subti
     assert.equal(snapshot.segments[0].audioSource, 'system');
     assert.equal(snapshot.segments[1].audioSource, 'microphone');
     const settings = { desktop_subtitle_enabled: true, desktop_subtitle_content: 'both' };
-    const peer = desktopSubtitlePayload({ ...settings, desktop_subtitle_speaker: 'peer' }, snapshot);
-    const self = desktopSubtitlePayload({ ...settings, desktop_subtitle_speaker: 'self' }, snapshot);
+    const peer = desktopSubtitlePayload({ ...settings, desktop_subtitle_speaker: 'peer' }, snapshot).rows[0];
+    const self = desktopSubtitlePayload({ ...settings, desktop_subtitle_speaker: 'self' }, snapshot).rows[0];
     assert.equal(peer.original, 'Peer words');
     assert.equal(peer.speaker, '对方');
     assert.equal(self.original, '我的话');
     assert.equal(self.speaker, '我');
+});
+
+function liveTranscript() {
+    globalThis.document = { getElementById: () => null };
+    const ui = new TranscriptUI({ innerHTML: '', style: { setProperty() {} } });
+    ui._ensureContent = ui._removeListening = ui._renderSingle = () => {};
+    return ui;
+}
+
+test('a compact main window cannot evict the overlapping speaker or shrink desktop turn history', () => {
+    const ui = liveTranscript();
+    let snapshot;
+    ui.onChange = value => { snapshot = value; };
+    ui.configure({ maxLines: 1 });
+    const settings = { desktop_subtitle_enabled: true, desktop_subtitle_speaker: 'both', desktop_subtitle_max_turns: 5 };
+    const rows = () => desktopSubtitlePayload(settings, snapshot).rows;
+    const utterance = (id, direction, original, translation, isFinal) => {
+        ui.upsertQwenSegment({ id, direction, original, translation, isFinal });
+    };
+    // The same service ID can be used on both connections. QwenCallController namespaces it by direction.
+    utterance('in:1', 'inbound', '', '对方的实时译文', false);
+    utterance('out:1', 'outbound', '我正在讲话', '', false);
+    assert.deepEqual(rows().map(r => [r.speaker, r.original, r.translation]), [
+        ['对方', '', '对方的实时译文'], ['我', '我正在讲话', ''],
+    ]);
+    for (let i = 1; i <= 15; i++) {
+        utterance('out:' + i, 'outbound', 'out ' + i, 'a'.repeat(180), true);
+    }
+    assert.equal(ui.segments.length, 2, 'main window keeps its existing character budget');
+    assert.equal(snapshot.segments.length, 6, 'one long conversation cannot grow the desktop snapshot');
+    utterance('in:1', 'inbound', 'late source', '最终译文', true);
+    assert.deepEqual(rows().map(r => r.original), ['late source', 'out 11', 'out 12', 'out 13', 'out 14', 'out 15']);
+    assert.equal(rows()[0].translation, '最终译文');
+    assert.equal(ui.segments.length, 2, 'a late correction outside the main window stays in place');
+    assert.equal(ui.sessionLog.length, 16);
+    utterance('out:16', 'outbound', 'unfinished', '', false);
+    assert.equal(rows().at(-1).original, 'unfinished');
+    ui.clearProvisional();
+    assert.deepEqual(rows().map(r => r.original), ['late source', 'out 11', 'out 12', 'out 13', 'out 14', 'out 15'],
+        'stopping drops unfinished speech and restores the full finalized context');
+    ui.clear();
+    assert.deepEqual(rows(), []);
+    assert.equal(ui.sessionLog.length, 16, 'clearing display does not remove conversation history');
+});
+
+test('a translation still completes its own desktop turn after the main view drops a long pending source', () => {
+    const ui = liveTranscript();
+    let snapshot;
+    ui.onChange = value => { snapshot = value; };
+    ui.configure({ maxLines: 1 });
+    ui.audioSource = 'microphone';
+    const originals = ['a', 'b', 'c', 'd', 'e'].map(letter => letter.repeat(180));
+    originals.forEach(original => ui.addOriginal(original));
+    assert.equal(ui.segments.length, 2);
+    ui.addTranslation('translation for a');
+    const settings = { desktop_subtitle_enabled: true, desktop_subtitle_max_turns: 5 };
+    const rows = () => desktopSubtitlePayload(settings, snapshot).rows;
+    assert.deepEqual(rows().map(r => [r.original, r.translation]), [
+        [originals[0], 'translation for a'], ...originals.slice(1).map(source => [source, '']),
+    ]);
+    assert.equal(ui.sessionLog[0].translation, 'translation for a');
+    ui.clearProvisional({ resetPending: true });
+    ui.audioSource = 'system';
+    ui.addTranslation('from the next capture');
+    assert.equal(rows().at(-1).translation, '');
+    assert.equal(ui.sessionLog.at(-1).original, '');
+});
+
+test('the desktop receives one live turn through provisional revisions and final confirmation', async () => {
+    const ui = liveTranscript();
+    ui.audioSource = 'microphone';
+    ui.provider = 'openai';
+    const writes = [];
+    const desktop = new DesktopSubtitles({ invoke: async (_, { payload }) => { writes.push(payload.rows); } });
+    ui.onChange = snapshot => desktop.update(snapshot);
+    await desktop.configure({ desktop_subtitle_enabled: true, desktop_subtitle_max_turns: 2 });
+    ui.addOriginal('previous');
+    ui.addTranslation('上一句');
+    ui.setSourceProvisional('new');
+    ui.setProvisional('新');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(writes.at(-1).map(r => [r.original, r.translation]), [['previous', '上一句'], ['new', '新']]);
+    const beforeFinal = writes.length;
+    ui.addOriginal('new sentence');
+    ui.addTranslation('新句子');
+    ui.clearSourceProvisional();
+    ui.clearProvisional();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(writes.slice(beforeFinal).map(rows => rows.map(r => [r.original, r.translation])),
+        [[['previous', '上一句'], ['new sentence', '新句子']]]);
+});
+
+test('a fresh source after a long gap is translated independently of an unanswered earlier turn', () => {
+    const ui = new TranscriptUI({});
+    ui._render = ui._removeListening = () => {};
+    ui.addOriginal('missing translation');
+    ui.segments[0].createdAt -= 30000;
+    ui.addOriginal('fresh');
+    ui.addTranslation('new translation');
+    assert.equal(ui.sessionLog[0].translation, null);
+    assert.equal(ui.sessionLog[1].translation, 'new translation');
 });

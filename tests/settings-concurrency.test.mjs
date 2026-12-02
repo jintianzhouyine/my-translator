@@ -48,3 +48,37 @@ test('a failed settings write does not poison subsequent saves or change the cac
     assert.equal(settingsManager.get().translation_mode, 'soniox');
     assert.equal(settingsManager.get().qwen_original_enabled, true);
 });
+
+test('legacy subtitle styles separate before the first edit and persist on restart', async () => {
+    let saved = {
+        desktop_subtitle_content: 'both',
+        desktop_subtitle_font_family: 'mono', desktop_subtitle_font_size: 48,
+        desktop_subtitle_font_color: '#abc123', desktop_subtitle_font_bold: false, desktop_subtitle_font_italic: true,
+        desktop_subtitle_peer_font_family: null, desktop_subtitle_peer_font_size: null,
+        font_size: 20,
+    };
+    globalThis.window = { __TAURI__: { core: { invoke: async (name, args) => {
+        if (name === 'get_settings') return structuredClone(saved);
+        if (name === 'save_settings') saved = structuredClone(args.newSettings);
+    } } } };
+    const { settingsManager } = await import('../src/js/settings.js?subtitle-migration');
+    await settingsManager.load();
+    assert.equal(settingsManager.get().desktop_subtitle_peer_font_size, 48);
+    assert.equal(settingsManager.get().desktop_subtitle_peer_font_color, '#abc123');
+    await settingsManager.save({ desktop_subtitle_font_family: 'serif', desktop_subtitle_font_size: 28,
+        desktop_subtitle_font_color: '#111111', desktop_subtitle_align: 'right', desktop_subtitle_max_turns: 5 });
+    await settingsManager.load();
+    assert.equal(settingsManager.get().desktop_subtitle_peer_font_family, 'mono');
+    assert.equal(settingsManager.get().desktop_subtitle_peer_font_size, 48);
+    assert.equal(settingsManager.get().desktop_subtitle_peer_font_color, '#abc123');
+    assert.equal(settingsManager.get().desktop_subtitle_peer_font_bold, false);
+    assert.equal(settingsManager.get().desktop_subtitle_peer_font_italic, true);
+    assert.equal(settingsManager.get().desktop_subtitle_peer_align, 'center');
+    assert.equal(settingsManager.get().desktop_subtitle_font_size, 28);
+    assert.equal(settingsManager.get().desktop_subtitle_max_turns, 5);
+    assert.equal(settingsManager.get().font_size, 20);
+    saved = { desktop_subtitle_content: 'original', desktop_subtitle_font_size: 42 };
+    await settingsManager.load();
+    assert.equal(settingsManager.get().desktop_subtitle_peer_font_size, 42);
+    assert.equal(settingsManager.get().desktop_subtitle_max_turns, 1);
+});

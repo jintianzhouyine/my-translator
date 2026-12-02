@@ -1,4 +1,6 @@
-import { readDesktopSubtitleAppearance } from './desktop-subtitle-appearance.js';
+import {
+    DESKTOP_SUBTITLE_MAX_TURNS, normalizeDesktopSubtitleMaxTurns, readDesktopSubtitleAppearance,
+} from './desktop-subtitle-appearance.js';
 
 export { readDesktopSubtitleAppearance } from './desktop-subtitle-appearance.js';
 
@@ -18,44 +20,75 @@ function speakerOf(segment, audioSource) {
     return null;
 }
 
-/** Project the current transcript into one lyric-sized sentence, without altering it. */
+// Walk backwards to keep the newest turns per direction, then restore recognition order.
+function recentBySpeaker(segments, audioSource, limit, include) {
+    const counts = new Map();
+    const selected = [];
+    for (let index = segments.length - 1; index >= 0; index--) {
+        const segment = segments[index];
+        if (!segment) continue;
+        const speaker = speakerOf(segment, audioSource);
+        const count = counts.get(speaker) || 0;
+        if (count < limit && include(segment, speaker)) {
+            selected.push(segment);
+            counts.set(speaker, count + 1);
+        }
+    }
+    return selected.reverse();
+}
+
+/** Keep enough candidates for any display mode, independent of the app's character limit. */
+export function retainDesktopSubtitleContext(segments, audioSource) {
+    if (segments.length <= DESKTOP_SUBTITLE_MAX_TURNS) return segments;
+    const newest = include => recentBySpeaker(segments, audioSource, DESKTOP_SUBTITLE_MAX_TURNS, include);
+    // Keep finalized history even while provisional turns temporarily occupy the window.
+    // A Qwen item may also be announced before either text arrives.
+    const kept = new Set(newest(s => !s.original && !s.translation));
+    for (const field of ['original', 'translation']) {
+        for (const provisional of [false, true]) {
+            const recent = newest(s => s[field] && (s.status === 'provisional') === provisional);
+            for (const segment of recent) kept.add(segment);
+        }
+    }
+    return segments.filter(segment => kept.has(segment));
+}
+
 export function desktopSubtitlePayload(settings = {}, snapshot = {}) {
     const enabled = settings.desktop_subtitle_enabled === true;
+    const payload = {
+        enabled, locked: settings.desktop_subtitle_locked === true,
+        appearance: readDesktopSubtitleAppearance(settings), rows: [],
+    };
+    if (!enabled) return payload;
     const content = CONTENT_MODES.has(settings.desktop_subtitle_content) ? settings.desktop_subtitle_content : 'both';
     const selectedSpeaker = SPEAKERS.has(settings.desktop_subtitle_speaker) ? settings.desktop_subtitle_speaker : 'self';
     const audioSource = snapshot.audioSource || settings.audio_source || 'system';
-    const eligible = segment => selectedSpeaker === 'both' || speakerOf(segment, audioSource) === selectedSpeaker;
-    const segments = Array.isArray(snapshot.segments) ? snapshot.segments : [];
-    let candidate = null;
-    // Qwen keeps IDs in recognition order, so a late source update to an older
-    // sentence cannot displace the most recent sentence from the selected side.
-    for (let index = segments.length - 1; index >= 0; index--) {
-        const segment = segments[index];
-        if (segment && eligible(segment) && (text(segment.original) || text(segment.translation))) {
-            candidate = segment;
-            break;
-        }
-    }
-
+    const maxTurns = normalizeDesktopSubtitleMaxTurns(settings.desktop_subtitle_max_turns);
+    let segments = Array.isArray(snapshot.segments) ? snapshot.segments : [];
     const provisional = text(snapshot.provisionalText);
     const sourceProvisional = text(snapshot.sourceProvisionalText);
-    if ((provisional || sourceProvisional) && eligible({})) {
-        // Soniox's provisional stream contains source ASR. OpenAI has separate
-        // source and target streams; never pair either with an older final.
-        candidate = snapshot.provider === 'openai'
+    if (provisional || sourceProvisional) {
+        // Unpaired live streams occupy their own turn; never borrow text from an older final.
+        const live = snapshot.provider === 'openai'
             ? { original: sourceProvisional, translation: provisional }
             : { original: provisional || sourceProvisional, translation: '' };
+        segments = [...segments, live];
     }
 
-    const speaker = candidate ? speakerOf(candidate, audioSource) : null;
-    return {
-        enabled,
-        locked: settings.desktop_subtitle_locked === true,
-        appearance: readDesktopSubtitleAppearance(settings),
-        original: enabled && content !== 'translation' ? text(candidate?.original) : '',
-        translation: enabled && content !== 'original' ? text(candidate?.translation) : '',
-        speaker: enabled && candidate ? speaker === 'self' ? '我' : speaker === 'peer' ? '对方' : '混合音频' : '',
-    };
+    const showOriginal = content !== 'translation';
+    const showTranslation = content !== 'original';
+    const visible = recentBySpeaker(segments, audioSource, maxTurns, (segment, speaker) =>
+        (selectedSpeaker === 'both' || speaker === selectedSpeaker)
+        && ((showOriginal && text(segment.original)) || (showTranslation && text(segment.translation))));
+    payload.rows = visible.map(segment => {
+        const speaker = speakerOf(segment, audioSource);
+        return {
+            speaker: speaker === 'self' ? '我' : speaker === 'peer' ? '对方' : '混合音频',
+            original: showOriginal ? text(segment.original) : '',
+            translation: showTranslation ? text(segment.translation) : '',
+        };
+    });
+    return payload;
 }
 
 /** Keeps the native window synchronized while coalescing streaming IPC writes. */

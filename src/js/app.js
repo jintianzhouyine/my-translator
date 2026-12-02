@@ -8,7 +8,7 @@ import { hasRememberedEngine } from './engine-startup.js';
 import { DiagnosticLogger } from './diagnostics.js';
 import { TranscriptUI } from './ui.js';
 import { DesktopSubtitles } from './desktop-subtitles.js';
-import { readDesktopSubtitleAppearance } from './desktop-subtitle-appearance.js';
+import { normalizeDesktopSubtitleMaxTurns, readDesktopSubtitleAppearance } from './desktop-subtitle-appearance.js';
 import { sonioxClient } from './soniox.js';
 import { elevenLabsTTS } from './elevenlabs-tts.js';
 import { googleTTS } from './google-tts.js';
@@ -702,6 +702,7 @@ class App {
                         console.error('[App] Keyboard start/stop error:', err);
                         this._showToast(`错误：${err}`, 'error');
                         this.isRunning = false;
+                        this.transcriptUI.clearProvisional({ resetPending: true });
                         this._updateStartButton();
                         this._updateStatus('error');
                     } finally {
@@ -2497,12 +2498,9 @@ class App {
             targetLang: this.sessionTargetLang,
         });
 
-        // Clear transcript only if nothing is showing
-        if (!this.transcriptUI.hasContent()) {
-            this.transcriptUI.showListening();
-        } else {
-            this.transcriptUI.clearProvisional();
-        }
+        // A new capture starts its own FIFO, including after an interrupted startup.
+        this.transcriptUI.clearProvisional({ resetPending: true });
+        if (!this.transcriptUI.hasContent()) this.transcriptUI.showListening();
 
         if (this.translationMode === 'local') {
             await this._startLocalMode(settings);
@@ -3064,8 +3062,8 @@ class App {
             sonioxClient.disconnect();
         }
 
-        // Keep transcript visible — don't clear
-        this.transcriptUI.clearProvisional();
+        // Keep finalized text visible; the next capture starts a new pending translation queue.
+        this.transcriptUI.clearProvisional({ resetPending: true });
 
         // Stop TTS
         elevenLabsTTS.disconnect();
@@ -3097,7 +3095,9 @@ class App {
     // fresh session so the next Start writes a new file pair. Keeps the
     // transcript on screen. Never wipes in-memory data on a failed save.
     async stopSession() {
-        if (this.isRunning) await this.pause();
+        if (this._pausePromise) await this._pausePromise;
+        else if (this.isRunning) await this.pause();
+        else this.transcriptUI.clearProvisional({ resetPending: true });
 
         if (sessionStore.isEmpty()) {
             this._showToast('没有可保存的内容', 'success');
@@ -3339,6 +3339,29 @@ class App {
         });
     }
 
+    static desktopSubtitleControls = [
+        { id: 'check-desktop-subtitle', key: 'desktop_subtitle_enabled', value: s => s.desktop_subtitle_enabled === true },
+        { id: 'check-desktop-subtitle-locked', key: 'desktop_subtitle_locked', value: s => s.desktop_subtitle_locked === true },
+        { id: 'select-desktop-subtitle-content', key: 'desktop_subtitle_content', value: s => s.desktop_subtitle_content || 'both' },
+        { id: 'select-desktop-subtitle-speaker', key: 'desktop_subtitle_speaker', value: s => s.desktop_subtitle_speaker || 'self' },
+        { id: 'range-desktop-subtitle-max-turns', key: 'desktop_subtitle_max_turns',
+            value: s => normalizeDesktopSubtitleMaxTurns(s.desktop_subtitle_max_turns), unit: ' 轮' },
+        { id: 'range-desktop-subtitle-opacity', key: 'desktop_subtitle_opacity', unit: '%',
+            value: (_, appearance) => Math.round(appearance.opacity * 100), parse: value => Number(value) / 100 },
+        ...['self', 'peer'].flatMap(speaker => {
+            // My subtitles retain the existing setting keys and control IDs.
+            const prefix = speaker === 'peer' ? 'desktop-subtitle-peer' : 'desktop-subtitle';
+            return [
+                ['select', 'font-family', 'fontFamily'], ['range', 'font-size', 'fontSize', 'px'],
+                ['input', 'font-color', 'color'], ['select', 'align', 'align'],
+                ['check', 'font-bold', 'bold'], ['check', 'font-italic', 'italic'],
+            ].map(([type, suffix, property, unit]) => ({
+                id: `${type}-${prefix}-${suffix}`, key: `${prefix}-${suffix}`.replaceAll('-', '_'),
+                value: (_, appearance) => appearance[speaker][property], unit,
+            }));
+        }),
+    ];
+
     _bindDesktopSubtitleControls() {
         for (const [id, key] of [['btn-desktop-subtitle', 'desktop_subtitle_enabled'],
             ['btn-desktop-subtitle-lock', 'desktop_subtitle_locked']]) {
@@ -3346,27 +3369,19 @@ class App {
                 void this._setDesktopSubtitleSettings({ [key]: this._desktopSubtitleCurrentSettings()[key] !== true });
             });
         }
-        for (const [id, key, checkbox] of [
-            ['check-desktop-subtitle', 'desktop_subtitle_enabled', true],
-            ['select-desktop-subtitle-content', 'desktop_subtitle_content', false],
-            ['select-desktop-subtitle-speaker', 'desktop_subtitle_speaker', false],
-            ['select-desktop-subtitle-font-family', 'desktop_subtitle_font_family', false],
-            ['check-desktop-subtitle-font-bold', 'desktop_subtitle_font_bold', true],
-            ['check-desktop-subtitle-font-italic', 'desktop_subtitle_font_italic', true],
-            ['check-desktop-subtitle-locked', 'desktop_subtitle_locked', true],
-        ]) {
-            document.getElementById(id)?.addEventListener('change', event => {
-                void this._setDesktopSubtitleSettings({ [key]: checkbox ? event.target.checked : event.target.value });
-            });
-        }
-        for (const [id, key, parse] of [
-            ['range-desktop-subtitle-opacity', 'desktop_subtitle_opacity', value => Number(value) / 100],
-            ['range-desktop-subtitle-font-size', 'desktop_subtitle_font_size', Number],
-            ['input-desktop-subtitle-font-color', 'desktop_subtitle_font_color', String],
-        ]) {
+        for (const { id, key, parse } of App.desktopSubtitleControls) {
             const control = document.getElementById(id);
-            control?.addEventListener('input', event => this._previewDesktopSubtitleSettings({ [key]: parse(event.target.value) }));
-            control?.addEventListener('change', event => { void this._setDesktopSubtitleSettings({ [key]: parse(event.target.value) }); });
+            if (!control) continue;
+            const read = () => {
+                if (parse) return parse(control.value);
+                if (control.type === 'checkbox') return control.checked;
+                if (control.type === 'range') return Number(control.value);
+                return control.value;
+            };
+            if (control.type === 'range' || control.type === 'color') {
+                control.addEventListener('input', () => this._previewDesktopSubtitleSettings({ [key]: read() }));
+            }
+            control.addEventListener('change', () => { void this._setDesktopSubtitleSettings({ [key]: read() }); });
         }
     }
 
@@ -3384,31 +3399,16 @@ class App {
         settings = this._desktopSubtitleCurrentSettings(settings);
         this.desktopSubtitles?.configure(settings);
         const appearance = readDesktopSubtitleAppearance(settings);
-        const checkbox = document.getElementById('check-desktop-subtitle');
-        if (checkbox) checkbox.checked = settings.desktop_subtitle_enabled === true;
-        const content = document.getElementById('select-desktop-subtitle-content');
-        if (content) content.value = settings.desktop_subtitle_content || 'both';
-        const speaker = document.getElementById('select-desktop-subtitle-speaker');
-        if (speaker) speaker.value = settings.desktop_subtitle_speaker || 'self';
-        for (const [id, value] of [
-            ['range-desktop-subtitle-opacity', String(Math.round(appearance.opacity * 100))],
-            ['select-desktop-subtitle-font-family', appearance.fontFamily],
-            ['range-desktop-subtitle-font-size', String(appearance.fontSize)],
-            ['input-desktop-subtitle-font-color', appearance.color],
-        ]) {
+        for (const { id, value, unit } of App.desktopSubtitleControls) {
             const control = document.getElementById(id);
-            if (control) control.value = value;
-        }
-        for (const [id, value] of [['desktop-subtitle-opacity-value', `${Math.round(appearance.opacity * 100)}%`],
-            ['desktop-subtitle-font-size-value', `${appearance.fontSize}px`]]) {
-            const output = document.getElementById(id);
-            if (output) output.textContent = value;
-        }
-        for (const [id, value] of [['check-desktop-subtitle-font-bold', appearance.bold],
-            ['check-desktop-subtitle-font-italic', appearance.italic],
-            ['check-desktop-subtitle-locked', settings.desktop_subtitle_locked === true]]) {
-            const control = document.getElementById(id);
-            if (control) control.checked = value;
+            if (!control) continue;
+            const current = value(settings, appearance);
+            if (control.type === 'checkbox') control.checked = current;
+            else control.value = String(current);
+            if (unit) {
+                const output = document.getElementById(id.replace('range-', '') + '-value');
+                if (output) output.textContent = current + unit;
+            }
         }
         const lock = document.getElementById('btn-desktop-subtitle-lock');
         if (lock) {
@@ -3433,11 +3433,7 @@ class App {
         }
         this._savingDesktopSubtitle = true;
         this._activeDesktopSubtitlePatch = { ...patch };
-        const controls = ['check-desktop-subtitle', 'select-desktop-subtitle-content',
-            'select-desktop-subtitle-speaker', 'btn-desktop-subtitle', 'btn-desktop-subtitle-lock',
-            'range-desktop-subtitle-opacity', 'select-desktop-subtitle-font-family',
-            'range-desktop-subtitle-font-size', 'input-desktop-subtitle-font-color',
-            'check-desktop-subtitle-font-bold', 'check-desktop-subtitle-font-italic', 'check-desktop-subtitle-locked']
+        const controls = [...App.desktopSubtitleControls.map(field => field.id), 'btn-desktop-subtitle', 'btn-desktop-subtitle-lock']
             .map(id => document.getElementById(id)).filter(Boolean);
         controls.forEach(control => { control.disabled = true; });
         try {

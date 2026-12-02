@@ -79,12 +79,22 @@ pub struct Settings {
     pub desktop_subtitle_content: String,
     /// "self" | "peer" | "both"
     pub desktop_subtitle_speaker: String,
+    pub desktop_subtitle_max_turns: u32,
     pub desktop_subtitle_opacity: f64,
+    pub desktop_subtitle_align: String,
     pub desktop_subtitle_font_family: String,
     pub desktop_subtitle_font_size: u32,
     pub desktop_subtitle_font_color: String,
     pub desktop_subtitle_font_bold: bool,
     pub desktop_subtitle_font_italic: bool,
+    // Absent in older settings. The client derives the initial peer style from the
+    // existing font settings once on load, before accepting independent edits.
+    pub desktop_subtitle_peer_font_family: Option<String>,
+    pub desktop_subtitle_peer_font_size: Option<u32>,
+    pub desktop_subtitle_peer_font_color: Option<String>,
+    pub desktop_subtitle_peer_font_bold: Option<bool>,
+    pub desktop_subtitle_peer_font_italic: Option<bool>,
+    pub desktop_subtitle_peer_align: Option<String>,
     pub desktop_subtitle_locked: bool,
     /// Translation mode: "soniox" | "local" | "openai" | "qwen"
     pub translation_mode: String,
@@ -184,12 +194,20 @@ impl Default for Settings {
             desktop_subtitle_enabled: false,
             desktop_subtitle_content: "both".to_string(),
             desktop_subtitle_speaker: "self".to_string(),
+            desktop_subtitle_max_turns: 1,
             desktop_subtitle_opacity: 1.0,
+            desktop_subtitle_align: "center".to_string(),
             desktop_subtitle_font_family: "system".to_string(),
             desktop_subtitle_font_size: 32,
             desktop_subtitle_font_color: "#fff4a8".to_string(),
             desktop_subtitle_font_bold: true,
             desktop_subtitle_font_italic: false,
+            desktop_subtitle_peer_font_family: None,
+            desktop_subtitle_peer_font_size: None,
+            desktop_subtitle_peer_font_color: None,
+            desktop_subtitle_peer_font_bold: None,
+            desktop_subtitle_peer_font_italic: None,
+            desktop_subtitle_peer_align: None,
             desktop_subtitle_locked: false,
             translation_mode: "soniox".to_string(),
             engine_selection_completed: false,
@@ -297,6 +315,9 @@ mod tests {
         assert!(!settings.desktop_subtitle_enabled);
         assert_eq!(settings.desktop_subtitle_content, "both");
         assert_eq!(settings.desktop_subtitle_speaker, "self");
+        assert_eq!(settings.desktop_subtitle_max_turns, 1);
+        assert_eq!(settings.desktop_subtitle_align, "center");
+        assert_eq!(settings.desktop_subtitle_peer_font_size, None);
         assert_eq!(settings.desktop_subtitle_opacity, 1.0);
         assert_eq!(settings.desktop_subtitle_font_family, "system");
         assert_eq!(settings.desktop_subtitle_font_size, 32);
@@ -304,6 +325,28 @@ mod tests {
         assert!(settings.desktop_subtitle_font_bold);
         assert!(!settings.desktop_subtitle_font_italic);
         assert!(!settings.desktop_subtitle_locked);
+    }
+
+    #[test]
+    fn desktop_speaker_preferences_survive_roundtrip() {
+        let original = serde_json::json!({
+            "desktop_subtitle_font_family": "mono",
+            "desktop_subtitle_font_size": 28,
+            "desktop_subtitle_font_color": "#abcdef",
+            "desktop_subtitle_max_turns": 4,
+            "desktop_subtitle_align": "right",
+            "desktop_subtitle_peer_font_family": "serif",
+            "desktop_subtitle_peer_font_size": 41,
+            "desktop_subtitle_peer_font_color": "#123456",
+            "desktop_subtitle_peer_font_bold": true,
+            "desktop_subtitle_peer_font_italic": false,
+            "desktop_subtitle_peer_align": "left",
+        });
+        let settings: Settings = serde_json::from_value(original.clone()).unwrap();
+        let saved = serde_json::to_value(settings).unwrap();
+        for (key, value) in original.as_object().unwrap() {
+            assert_eq!(&saved[key], value, "setting {key} was changed");
+        }
     }
 
     #[test]

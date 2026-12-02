@@ -10,7 +10,7 @@ import { QwenSettingsUI as RealQwenSettingsUI } from '../src/js/qwen-settings.js
 import { hasRememberedEngine } from '../src/js/engine-startup.js';
 import { DiagnosticLogger } from '../src/js/diagnostics.js';
 import { QwenAudioControls as RealQwenAudioControls, isQwenMixSetting } from '../src/js/qwen-audio-controls.js';
-import { readDesktopSubtitleAppearance } from '../src/js/desktop-subtitle-appearance.js';
+import { normalizeDesktopSubtitleMaxTurns, readDesktopSubtitleAppearance } from '../src/js/desktop-subtitle-appearance.js';
 
 // Exercise the real controller without importing desktop-only dependencies or booting the app.
 const source = readFileSync(new URL('../src/js/app.js', import.meta.url), 'utf8');
@@ -93,7 +93,7 @@ function fixture(initialSettings = {}) {
         if (!elements.has(id)) {
             const control = new Element();
             control.type = id.startsWith('check-') ? 'checkbox' : id.startsWith('range-') ? 'range'
-                : id === 'input-desktop-subtitle-font-color' ? 'color' : '';
+                : id.endsWith('-font-color') ? 'color' : '';
             elements.set(id, control);
         }
         return elements.get(id);
@@ -131,7 +131,7 @@ function fixture(initialSettings = {}) {
     };
     const App = vm.runInNewContext(appClass, {
         settingsManager, document, QWEN_LANGS, validateQwenCall, languageName, hasRememberedEngine, isQwenMixSetting, DiagnosticLogger,
-        readDesktopSubtitleAppearance,
+        readDesktopSubtitleAppearance, normalizeDesktopSubtitleMaxTurns,
         window: { __TAURI__: { core: {} } },
         TranscriptUI: class {
             configure() {}
@@ -793,6 +793,43 @@ test('desktop sliders preview immediately and committing opacity preserves an un
     f.pendingSaves[1].resolve();
     await nextTurn();
     assert.equal(f.saved().desktop_subtitle_font_size, 48);
+});
+
+test('desktop speaker styles and context controls use separate saved values', async () => {
+    const f = fixture({ ...desktopAppearance, desktop_subtitle_peer_font_size: 32, font_size: 18 });
+    await f.app._initDesktopSubtitles();
+    f.app._bindDesktopSubtitleControls();
+    f.app._applyDesktopSubtitleDisplay(f.saved());
+    const changes = [
+        ['range-desktop-subtitle-peer-font-size', '44', 'desktop_subtitle_peer_font_size', 44],
+        ['select-desktop-subtitle-peer-font-family', 'mono', 'desktop_subtitle_peer_font_family', 'mono'],
+        ['input-desktop-subtitle-peer-font-color', '#abcdef', 'desktop_subtitle_peer_font_color', '#abcdef'],
+        ['select-desktop-subtitle-peer-align', 'left', 'desktop_subtitle_peer_align', 'left'],
+        ['select-desktop-subtitle-align', 'right', 'desktop_subtitle_align', 'right'],
+        ['check-desktop-subtitle-peer-font-bold', false, 'desktop_subtitle_peer_font_bold', false],
+        ['check-desktop-subtitle-peer-font-italic', true, 'desktop_subtitle_peer_font_italic', true],
+        ['range-desktop-subtitle-max-turns', '4', 'desktop_subtitle_max_turns', 4],
+    ];
+    for (const [id, input, key, expected] of changes) {
+        assert.ok(html.includes(`id="${id}"`), `missing control ${id}`);
+        const control = f.element(id);
+        if (control.type === 'checkbox') control.checked = input;
+        else control.value = input;
+        if (control.type === 'range' || control.type === 'color') {
+            control.dispatch('input');
+            assert.equal(f.desktopConfigurations.at(-1)[key], expected);
+        }
+        control.dispatch('change');
+        assert.deepEqual(f.pendingSaves.at(-1).patch, { [key]: expected });
+        f.pendingSaves.at(-1).resolve();
+        await nextTurn();
+        assert.equal(f.saved()[key], expected);
+    }
+    assert.equal(f.element('desktop-subtitle-max-turns-value').textContent, '4 轮');
+    assert.equal(f.element('desktop-subtitle-peer-font-size-value').textContent, '44px');
+    assert.equal(f.element('desktop-subtitle-font-size-value').textContent, '32px');
+    assert.equal(f.saved().desktop_subtitle_font_color, '#fff4a8');
+    assert.equal(f.saved().font_size, 18);
 });
 
 test('desktop color preview rolls back after a rejected change save and permits a later retry', async () => {
