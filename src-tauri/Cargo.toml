@@ -1,6 +1,6 @@
 [package]
 name = "my-translator"
-version = "0.10.13"
+version = "0.10.14"
 description = "Personal Real-time Speech Translator"
 authors = ["phucnt"]
 edition = "2021"

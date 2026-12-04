@@ -1,14 +1,16 @@
+import { bindSubtitleCursorReveal } from './desktop-subtitle-cursor.js';
 import {
     DESKTOP_SUBTITLE_FONT_FAMILIES, normalizeDesktopSubtitleAppearance,
 } from './desktop-subtitle-appearance.js';
 
-function applySpeakerStyle(lane, style) {
-    lane.style.setProperty('--subtitle-font-family', DESKTOP_SUBTITLE_FONT_FAMILIES[style.fontFamily]);
-    lane.style.setProperty('--subtitle-font-size', `${style.fontSize}px`);
-    lane.style.setProperty('--subtitle-color', style.color);
-    lane.style.setProperty('--subtitle-align', style.align);
-    lane.style.setProperty('--subtitle-weight', style.bold ? '700' : '400');
-    lane.style.setProperty('--subtitle-style', style.italic ? 'italic' : 'normal');
+function applyTextStyle(lane, prefix, style) {
+    lane.style.setProperty(prefix + '-font-family', DESKTOP_SUBTITLE_FONT_FAMILIES[style.fontFamily]);
+    lane.style.setProperty(prefix + '-font-size', `${style.fontSize}px`);
+    lane.style.setProperty(prefix + '-color', style.color);
+    lane.style.setProperty(prefix + '-align', style.align);
+    lane.style.setProperty(prefix + '-weight', style.bold ? '700' : '400');
+    lane.style.setProperty(prefix + '-style', style.italic ? 'italic' : 'normal');
+    lane.style.setProperty(prefix + '-shadow', style.shadow ? 'var(--subtitle-text-shadow)' : 'none');
 }
 
 function createTurn(doc) {
@@ -38,22 +40,41 @@ function updateHistory(doc, history, rows) {
     });
 }
 
-const SPEAKER_LANES = [['我', 'subtitle-self'], ['对方', 'subtitle-peer'], ['混合音频', 'subtitle-mixed']];
+const LANES = [
+    { id: 'subtitle-self', speaker: '我', viewer: '我看', other: '对方', style: 'self', otherStyle: 'peer' },
+    { id: 'subtitle-peer', speaker: '对方', viewer: '对方看', other: '我', style: 'peer', otherStyle: 'self' },
+    { id: 'subtitle-mixed', speaker: '混合音频', viewer: '混合音频', other: '混合音频', style: 'self', otherStyle: 'self' },
+];
 
-/** Keep both speakers in view, preserving an unlocked reader's position in each column. */
+/** Project each recognized turn into its columns without disturbing an unlocked reader's scroll. */
 export function renderDesktopSubtitle(doc, payload = {}) {
     const rows = Array.isArray(payload.rows) ? payload.rows : [];
     const locked = payload.locked === true;
     const appearance = normalizeDesktopSubtitleAppearance(payload.appearance);
     doc.getElementById('subtitle-lines').style.opacity = String(appearance.opacity);
     let hasText = false;
-    for (const [speaker, id] of SPEAKER_LANES) {
+    const byViewer = payload.grouping === 'viewer';
+    // A delayed or filtered translation still belongs on the same side of the window.
+    const reserveViewerColumns = byViewer && rows.some(row =>
+        (row?.speaker === '我' || row?.speaker === '对方') && (row.original || row.translation));
+    for (const { id, speaker, viewer, other, style, otherStyle } of LANES) {
         const lane = doc.getElementById(id);
-        applySpeakerStyle(lane, speaker === '对方' ? appearance.peer : appearance.self);
+        const label = byViewer ? viewer : speaker;
+        if (lane.firstElementChild.textContent !== label) lane.firstElementChild.textContent = label;
+        applyTextStyle(lane, '--subtitle', appearance[style]);
+        applyTextStyle(lane, '--translation', appearance[(byViewer ? otherStyle : style) + 'Translation']);
         const history = lane.lastElementChild;
-        const turns = rows.filter(row => row?.speaker === speaker && (row.original || row.translation));
+        const translationSpeaker = byViewer ? other : speaker;
+        const turns = [];
+        for (const row of rows) {
+            const original = row?.speaker === speaker ? row.original : '';
+            const translation = row?.speaker === translationSpeaker ? row.translation : '';
+            if (original || translation) turns.push({ original, translation });
+        }
         updateHistory(doc, history.firstElementChild, turns);
-        lane.hidden = !turns.length;
+        const emptyViewer = reserveViewerColumns && id !== 'subtitle-mixed' && !turns.length;
+        lane.hidden = !turns.length && !emptyViewer;
+        lane.classList.toggle('empty-viewer-column', emptyViewer);
         if (turns.length) hasText = true;
         // The reversed scroll container's bottom is zero, while its single child
         // keeps transcript and screen-reader order chronological.
@@ -68,12 +89,14 @@ export function renderDesktopSubtitle(doc, payload = {}) {
 export async function initDesktopSubtitleWindow({ doc = document, tauri = window.__TAURI__ } = {}) {
     const invoke = tauri.core.invoke;
     const appWindow = tauri.window.getCurrentWindow();
+    const updateCursorReveal = bindSubtitleCursorReveal(doc, () => invoke('get_desktop_subtitle_cursor'));
     let updateCount = 0;
     let currentPayload = {};
     let locking = false;
     const render = payload => {
         currentPayload = payload || {};
         renderDesktopSubtitle(doc, currentPayload);
+        updateCursorReveal(currentPayload);
     };
     const hint = doc.getElementById('subtitle-hint');
     const reportError = error => { hint.textContent = `操作失败：${error.message || error}`; };

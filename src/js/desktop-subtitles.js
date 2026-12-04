@@ -1,5 +1,6 @@
 import {
-    DESKTOP_SUBTITLE_MAX_TURNS, normalizeDesktopSubtitleMaxTurns, readDesktopSubtitleAppearance,
+    DESKTOP_SUBTITLE_MAX_TURNS, normalizeDesktopSubtitleCursorRadius, normalizeDesktopSubtitleGrouping,
+    normalizeDesktopSubtitleMaxTurns, readDesktopSubtitleAppearance,
 } from './desktop-subtitle-appearance.js';
 
 export { readDesktopSubtitleAppearance } from './desktop-subtitle-appearance.js';
@@ -57,6 +58,9 @@ export function desktopSubtitlePayload(settings = {}, snapshot = {}) {
     const enabled = settings.desktop_subtitle_enabled === true;
     const payload = {
         enabled, locked: settings.desktop_subtitle_locked === true,
+        grouping: normalizeDesktopSubtitleGrouping(settings.desktop_subtitle_grouping),
+        cursorReveal: settings.desktop_subtitle_cursor_reveal === true,
+        cursorRadius: normalizeDesktopSubtitleCursorRadius(settings.desktop_subtitle_cursor_radius),
         appearance: readDesktopSubtitleAppearance(settings), rows: [],
     };
     if (!enabled) return payload;

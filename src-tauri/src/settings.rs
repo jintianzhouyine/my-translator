@@ -80,6 +80,7 @@ pub struct Settings {
     /// "self" | "peer" | "both"
     pub desktop_subtitle_speaker: String,
     pub desktop_subtitle_max_turns: u32,
+    pub desktop_subtitle_grouping: String,
     pub desktop_subtitle_opacity: f64,
     pub desktop_subtitle_align: String,
     pub desktop_subtitle_font_family: String,
@@ -87,15 +88,32 @@ pub struct Settings {
     pub desktop_subtitle_font_color: String,
     pub desktop_subtitle_font_bold: bool,
     pub desktop_subtitle_font_italic: bool,
-    // Absent in older settings. The client derives the initial peer style from the
-    // existing font settings once on load, before accepting independent edits.
+    pub desktop_subtitle_font_shadow: bool,
+    // Optional style fields let older profiles inherit the saved speaker styles on load.
     pub desktop_subtitle_peer_font_family: Option<String>,
     pub desktop_subtitle_peer_font_size: Option<u32>,
     pub desktop_subtitle_peer_font_color: Option<String>,
     pub desktop_subtitle_peer_font_bold: Option<bool>,
     pub desktop_subtitle_peer_font_italic: Option<bool>,
+    pub desktop_subtitle_peer_font_shadow: Option<bool>,
     pub desktop_subtitle_peer_align: Option<String>,
+    pub desktop_subtitle_translation_font_family: Option<String>,
+    pub desktop_subtitle_translation_font_size: Option<u32>,
+    pub desktop_subtitle_translation_font_color: Option<String>,
+    pub desktop_subtitle_translation_font_bold: Option<bool>,
+    pub desktop_subtitle_translation_font_italic: Option<bool>,
+    pub desktop_subtitle_translation_font_shadow: Option<bool>,
+    pub desktop_subtitle_translation_align: Option<String>,
+    pub desktop_subtitle_peer_translation_font_family: Option<String>,
+    pub desktop_subtitle_peer_translation_font_size: Option<u32>,
+    pub desktop_subtitle_peer_translation_font_color: Option<String>,
+    pub desktop_subtitle_peer_translation_font_bold: Option<bool>,
+    pub desktop_subtitle_peer_translation_font_italic: Option<bool>,
+    pub desktop_subtitle_peer_translation_font_shadow: Option<bool>,
+    pub desktop_subtitle_peer_translation_align: Option<String>,
     pub desktop_subtitle_locked: bool,
+    pub desktop_subtitle_cursor_reveal: bool,
+    pub desktop_subtitle_cursor_radius: u32,
     /// Translation mode: "soniox" | "local" | "openai" | "qwen"
     pub translation_mode: String,
     pub engine_selection_completed: bool,
@@ -195,6 +213,7 @@ impl Default for Settings {
             desktop_subtitle_content: "both".to_string(),
             desktop_subtitle_speaker: "self".to_string(),
             desktop_subtitle_max_turns: 1,
+            desktop_subtitle_grouping: "speaker".to_string(),
             desktop_subtitle_opacity: 1.0,
             desktop_subtitle_align: "center".to_string(),
             desktop_subtitle_font_family: "system".to_string(),
@@ -202,13 +221,31 @@ impl Default for Settings {
             desktop_subtitle_font_color: "#fff4a8".to_string(),
             desktop_subtitle_font_bold: true,
             desktop_subtitle_font_italic: false,
+            desktop_subtitle_font_shadow: true,
             desktop_subtitle_peer_font_family: None,
             desktop_subtitle_peer_font_size: None,
             desktop_subtitle_peer_font_color: None,
             desktop_subtitle_peer_font_bold: None,
             desktop_subtitle_peer_font_italic: None,
+            desktop_subtitle_peer_font_shadow: None,
             desktop_subtitle_peer_align: None,
+            desktop_subtitle_translation_font_family: None,
+            desktop_subtitle_translation_font_size: None,
+            desktop_subtitle_translation_font_color: None,
+            desktop_subtitle_translation_font_bold: None,
+            desktop_subtitle_translation_font_italic: None,
+            desktop_subtitle_translation_font_shadow: None,
+            desktop_subtitle_translation_align: None,
+            desktop_subtitle_peer_translation_font_family: None,
+            desktop_subtitle_peer_translation_font_size: None,
+            desktop_subtitle_peer_translation_font_color: None,
+            desktop_subtitle_peer_translation_font_bold: None,
+            desktop_subtitle_peer_translation_font_italic: None,
+            desktop_subtitle_peer_translation_font_shadow: None,
+            desktop_subtitle_peer_translation_align: None,
             desktop_subtitle_locked: false,
+            desktop_subtitle_cursor_reveal: false,
+            desktop_subtitle_cursor_radius: 80,
             translation_mode: "soniox".to_string(),
             engine_selection_completed: false,
             custom_context: None,
@@ -315,6 +352,12 @@ mod tests {
         assert!(!settings.desktop_subtitle_enabled);
         assert_eq!(settings.desktop_subtitle_content, "both");
         assert_eq!(settings.desktop_subtitle_speaker, "self");
+        assert_eq!(settings.desktop_subtitle_grouping, "speaker");
+        assert!(!settings.desktop_subtitle_cursor_reveal);
+        assert_eq!(settings.desktop_subtitle_cursor_radius, 80);
+        assert!(settings.desktop_subtitle_font_shadow);
+        assert_eq!(settings.desktop_subtitle_translation_font_size, None);
+        assert_eq!(settings.desktop_subtitle_peer_translation_font_size, None);
         assert_eq!(settings.desktop_subtitle_max_turns, 1);
         assert_eq!(settings.desktop_subtitle_align, "center");
         assert_eq!(settings.desktop_subtitle_peer_font_size, None);
@@ -341,6 +384,25 @@ mod tests {
             "desktop_subtitle_peer_font_bold": true,
             "desktop_subtitle_peer_font_italic": false,
             "desktop_subtitle_peer_align": "left",
+            "desktop_subtitle_grouping": "viewer",
+            "desktop_subtitle_cursor_reveal": true,
+            "desktop_subtitle_cursor_radius": 130,
+            "desktop_subtitle_font_shadow": false,
+            "desktop_subtitle_peer_font_shadow": true,
+            "desktop_subtitle_translation_font_family": "sans",
+            "desktop_subtitle_translation_font_size": 33,
+            "desktop_subtitle_translation_font_color": "#aaa111",
+            "desktop_subtitle_translation_font_bold": false,
+            "desktop_subtitle_translation_font_italic": true,
+            "desktop_subtitle_translation_font_shadow": true,
+            "desktop_subtitle_translation_align": "center",
+            "desktop_subtitle_peer_translation_font_family": "system",
+            "desktop_subtitle_peer_translation_font_size": 39,
+            "desktop_subtitle_peer_translation_font_color": "#aaaaaa",
+            "desktop_subtitle_peer_translation_font_bold": true,
+            "desktop_subtitle_peer_translation_font_italic": false,
+            "desktop_subtitle_peer_translation_font_shadow": false,
+            "desktop_subtitle_peer_translation_align": "right",
         });
         let settings: Settings = serde_json::from_value(original.clone()).unwrap();
         let saved = serde_json::to_value(settings).unwrap();

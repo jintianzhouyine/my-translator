@@ -60,6 +60,11 @@ if (!window.__TAURI__ && location.port === '3111') {
     const mockListeners = new Map();
     let subtitlePreview = null;
     let subtitleSnapshot = { enabled: false, rows: [] };
+    let previewCursor = null;
+    if (location.pathname.endsWith('/desktop-subtitle.html')) {
+        document.addEventListener('pointermove', event => { previewCursor = [event.clientX, event.clientY]; });
+        document.addEventListener('pointerout', event => { if (!event.relatedTarget) previewCursor = null; });
+    }
     const emitMock = (event, payload) => {
         for (const callback of mockListeners.get(event) || []) callback({ payload });
     };
@@ -94,6 +99,7 @@ if (!window.__TAURI__ && location.port === '3111') {
         app: { getVersion: async () => '0.0.0-dev' },
         core: {
             invoke: async (cmd, args) => {
+                if (cmd === 'get_desktop_subtitle_cursor') return previewCursor;
                 console.log('[tauri-mock] invoke:', cmd);
                 switch (cmd) {
                     case 'set_desktop_subtitle': {

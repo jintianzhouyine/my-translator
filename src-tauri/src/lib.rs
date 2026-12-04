@@ -133,6 +133,7 @@ pub fn run() {
             commands::settings::save_settings,
             commands::desktop_subtitle::set_desktop_subtitle,
             commands::desktop_subtitle::get_desktop_subtitle,
+            commands::desktop_subtitle_cursor::get_desktop_subtitle_cursor,
             commands::desktop_subtitle::close_desktop_subtitle,
             commands::desktop_subtitle::lock_desktop_subtitle,
             commands::audio::start_capture,

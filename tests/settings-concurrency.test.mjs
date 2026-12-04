@@ -81,4 +81,19 @@ test('legacy subtitle styles separate before the first edit and persist on resta
     await settingsManager.load();
     assert.equal(settingsManager.get().desktop_subtitle_peer_font_size, 42);
     assert.equal(settingsManager.get().desktop_subtitle_max_turns, 1);
+    saved.desktop_subtitle_peer_font_size = 24;
+    saved.desktop_subtitle_peer_font_color = '#345678';
+    await settingsManager.load();
+    assert.equal(settingsManager.get().desktop_subtitle_translation_font_size, 42);
+    assert.equal(settingsManager.get().desktop_subtitle_peer_translation_font_size, 24);
+    assert.equal(settingsManager.get().desktop_subtitle_peer_translation_font_color, '#345678');
+    await settingsManager.save({ desktop_subtitle_peer_font_size: 52, desktop_subtitle_translation_font_size: 19,
+        desktop_subtitle_peer_translation_font_shadow: false });
+    await settingsManager.load();
+    assert.equal(settingsManager.get().desktop_subtitle_font_size, 42);
+    assert.equal(settingsManager.get().desktop_subtitle_translation_font_size, 19);
+    assert.equal(settingsManager.get().desktop_subtitle_peer_font_size, 52);
+    assert.equal(settingsManager.get().desktop_subtitle_peer_translation_font_size, 24);
+    assert.equal(settingsManager.get().desktop_subtitle_peer_font_shadow, true);
+    assert.equal(settingsManager.get().desktop_subtitle_peer_translation_font_shadow, false);
 });

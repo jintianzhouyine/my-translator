@@ -9,7 +9,10 @@ import { DiagnosticLogger } from './diagnostics.js';
 import { isTerminalRealtimeError } from './realtime-recovery.js';
 import { TranscriptUI } from './ui.js';
 import { DesktopSubtitles } from './desktop-subtitles.js';
-import { normalizeDesktopSubtitleMaxTurns, readDesktopSubtitleAppearance } from './desktop-subtitle-appearance.js';
+import {
+    DESKTOP_SUBTITLE_STYLE_PREFIXES, normalizeDesktopSubtitleCursorRadius, normalizeDesktopSubtitleGrouping,
+    normalizeDesktopSubtitleMaxTurns, readDesktopSubtitleAppearance,
+} from './desktop-subtitle-appearance.js';
 import { sonioxClient } from './soniox.js';
 import { elevenLabsTTS } from './elevenlabs-tts.js';
 import { googleTTS } from './google-tts.js';
@@ -3442,34 +3445,41 @@ class App {
     static desktopSubtitleControls = [
         { id: 'check-desktop-subtitle', key: 'desktop_subtitle_enabled', value: s => s.desktop_subtitle_enabled === true },
         { id: 'check-desktop-subtitle-locked', key: 'desktop_subtitle_locked', value: s => s.desktop_subtitle_locked === true },
+        { id: 'check-desktop-subtitle-cursor-reveal', key: 'desktop_subtitle_cursor_reveal', value: s => s.desktop_subtitle_cursor_reveal === true },
+        { id: 'range-desktop-subtitle-cursor-radius', key: 'desktop_subtitle_cursor_radius',
+            value: s => normalizeDesktopSubtitleCursorRadius(s.desktop_subtitle_cursor_radius), unit: 'px' },
+        { id: 'select-desktop-subtitle-grouping', key: 'desktop_subtitle_grouping', value: s => normalizeDesktopSubtitleGrouping(s.desktop_subtitle_grouping) },
         { id: 'select-desktop-subtitle-content', key: 'desktop_subtitle_content', value: s => s.desktop_subtitle_content || 'both' },
         { id: 'select-desktop-subtitle-speaker', key: 'desktop_subtitle_speaker', value: s => s.desktop_subtitle_speaker || 'self' },
         { id: 'range-desktop-subtitle-max-turns', key: 'desktop_subtitle_max_turns',
             value: s => normalizeDesktopSubtitleMaxTurns(s.desktop_subtitle_max_turns), unit: ' 轮' },
         { id: 'range-desktop-subtitle-opacity', key: 'desktop_subtitle_opacity', unit: '%',
             value: (_, appearance) => Math.round(appearance.opacity * 100), parse: value => Number(value) / 100 },
-        ...['self', 'peer'].flatMap(speaker => {
-            // My subtitles retain the existing setting keys and control IDs.
-            const prefix = speaker === 'peer' ? 'desktop-subtitle-peer' : 'desktop-subtitle';
-            return [
-                ['select', 'font-family', 'fontFamily'], ['range', 'font-size', 'fontSize', 'px'],
-                ['input', 'font-color', 'color'], ['select', 'align', 'align'],
-                ['check', 'font-bold', 'bold'], ['check', 'font-italic', 'italic'],
-            ].map(([type, suffix, property, unit]) => ({
-                id: `${type}-${prefix}-${suffix}`, key: `${prefix}-${suffix}`.replaceAll('-', '_'),
-                value: (_, appearance) => appearance[speaker][property], unit,
-            }));
-        }),
+        ...[
+            ['select', 'font-family', 'fontFamily'], ['range', 'font-size', 'fontSize', 'px'],
+            ['input', 'font-color', 'color'], ['select', 'align', 'align'],
+            ['check', 'font-bold', 'bold'], ['check', 'font-italic', 'italic'], ['check', 'font-shadow', 'shadow'],
+        ].map(([type, suffix, property, unit]) => ({
+            id: `${type}-desktop-subtitle-${suffix}`, styleKey: suffix.replaceAll('-', '_'),
+            value: (_, appearance, target) => appearance[target][property], unit,
+        })),
     ];
 
+    _desktopSubtitleStyleTarget() {
+        return document.querySelector('input[name="subtitle-style-target"]:checked')?.value || 'self';
+    }
+
     _bindDesktopSubtitleControls() {
+        for (const radio of document.querySelectorAll('input[name="subtitle-style-target"]')) {
+            radio.addEventListener('change', () => this._applyDesktopSubtitleDisplay(settingsManager.get()));
+        }
         for (const [id, key] of [['btn-desktop-subtitle', 'desktop_subtitle_enabled'],
             ['btn-desktop-subtitle-lock', 'desktop_subtitle_locked']]) {
             document.getElementById(id)?.addEventListener('click', () => {
                 void this._setDesktopSubtitleSettings({ [key]: this._desktopSubtitleCurrentSettings()[key] !== true });
             });
         }
-        for (const { id, key, parse } of App.desktopSubtitleControls) {
+        for (const { id, key, styleKey, parse } of App.desktopSubtitleControls) {
             const control = document.getElementById(id);
             if (!control) continue;
             const read = () => {
@@ -3478,10 +3488,14 @@ class App {
                 if (control.type === 'range') return Number(control.value);
                 return control.value;
             };
+            const patch = () => {
+                const setting = styleKey ? `${DESKTOP_SUBTITLE_STYLE_PREFIXES[this._desktopSubtitleStyleTarget()]}_${styleKey}` : key;
+                return { [setting]: read() };
+            };
             if (control.type === 'range' || control.type === 'color') {
-                control.addEventListener('input', () => this._previewDesktopSubtitleSettings({ [key]: read() }));
+                control.addEventListener('input', () => this._previewDesktopSubtitleSettings(patch()));
             }
-            control.addEventListener('change', () => { void this._setDesktopSubtitleSettings({ [key]: read() }); });
+            control.addEventListener('change', () => { void this._setDesktopSubtitleSettings(patch()); });
         }
     }
 
@@ -3499,10 +3513,11 @@ class App {
         settings = this._desktopSubtitleCurrentSettings(settings);
         this.desktopSubtitles?.configure(settings);
         const appearance = readDesktopSubtitleAppearance(settings);
+        const target = this._desktopSubtitleStyleTarget();
         for (const { id, value, unit } of App.desktopSubtitleControls) {
             const control = document.getElementById(id);
             if (!control) continue;
-            const current = value(settings, appearance);
+            const current = value(settings, appearance, target);
             if (control.type === 'checkbox') control.checked = current;
             else control.value = String(current);
             if (unit) {
@@ -3510,6 +3525,14 @@ class App {
                 if (output) output.textContent = current + unit;
             }
         }
+        const hint = document.getElementById('desktop-subtitle-grouping-hint');
+        if (hint) {
+            hint.textContent = settings.desktop_subtitle_grouping === 'viewer'
+                ? '左栏给我看，显示我的原文和对方的译文。右栏给对方看，显示对方的原文和我的译文。'
+                : '左栏显示我的原文和译文，右栏显示对方的原文和译文。';
+        }
+        const radiusField = document.getElementById('desktop-subtitle-radius-field');
+        if (radiusField) radiusField.disabled = settings.desktop_subtitle_cursor_reveal !== true;
         const lock = document.getElementById('btn-desktop-subtitle-lock');
         if (lock) {
             lock.textContent = settings.desktop_subtitle_locked === true

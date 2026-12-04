@@ -876,41 +876,65 @@
           <p class="hint">即时生效并保存；关闭后仅显示译文。也可在实时字幕的「更多」菜单中切换，使用双栏对照按钮可并排阅读。原文和译文可能先后到达，会自动补齐。</p>
         </div>
         <div class="settings-section" id="section-desktop-subtitle">
+          <div class="section-label">桌面字幕</div>
           <label class="checkbox-option">
             <input type="checkbox" id="check-desktop-subtitle" />
-            <span class="checkbox-label">桌面字幕</span>
+            <span class="checkbox-label">显示桌面字幕</span>
           </label>
-          <p class="hint">在其他窗口上方显示对话。可拖动字幕调整位置，或从实时页的「更多」菜单开关。</p>
-          <div class="field">
-            <label class="field-label" for="select-desktop-subtitle-content">显示内容</label>
-            <select id="select-desktop-subtitle-content">
-              <option value="both">原文＋译文</option>
-              <option value="original">仅原文</option>
-              <option value="translation">仅译文</option>
-            </select>
-          </div>
-          <div class="field">
-            <label class="field-label" for="select-desktop-subtitle-speaker">显示谁的话</label>
-            <select id="select-desktop-subtitle-speaker">
-              <option value="self">自己的话</option>
-              <option value="peer">对方的话</option>
-              <option value="both">双方的话</option>
-            </select>
-          </div>
-          <div class="slider-field">
-            <label class="field-label" for="range-desktop-subtitle-max-turns">最大对话轮次</label>
-            <input type="range" id="range-desktop-subtitle-max-turns" min="1" max="5" step="1" value="1" aria-describedby="desktop-subtitle-turns-hint" />
-            <output id="desktop-subtitle-max-turns-value" class="range-value" for="range-desktop-subtitle-max-turns">1 轮</output>
-          </div>
-          <p class="hint" id="desktop-subtitle-turns-hint">每人每句话计一轮。选择「双方的话」时，每方各自保留最近的轮次。</p>
-          <div class="slider-field">
-            <label class="field-label" for="range-desktop-subtitle-opacity">字幕不透明度</label>
-            <input type="range" id="range-desktop-subtitle-opacity" min="20" max="100" step="1" value="100" />
-            <output id="desktop-subtitle-opacity-value" class="range-value" for="range-desktop-subtitle-opacity">100%</output>
-          </div>
-          <div class="subtitle-style-groups">
-            <fieldset class="subtitle-style-group">
-              <legend>我的字幕</legend>
+          <p class="hint">字幕悬浮在其他应用上方，可拖动调整位置。也可从实时页的「更多」菜单开关。</p>
+          <div class="subtitle-settings-grid">
+            <section class="subtitle-settings-group" aria-labelledby="subtitle-display-title">
+              <h3 id="subtitle-display-title">显示与分栏</h3>
+              <div class="field">
+                <label class="field-label" for="select-desktop-subtitle-grouping">分栏方式</label>
+                <select id="select-desktop-subtitle-grouping" aria-describedby="desktop-subtitle-grouping-hint">
+                  <option value="speaker">按说话方</option>
+                  <option value="viewer">按观看方</option>
+                </select>
+                <p class="hint" id="desktop-subtitle-grouping-hint">左栏显示我的原文和译文，右栏显示对方的原文和译文。</p>
+              </div>
+              <div class="field-row">
+                <div class="field">
+                  <label class="field-label" for="select-desktop-subtitle-speaker">显示谁的话</label>
+                  <select id="select-desktop-subtitle-speaker">
+                    <option value="self">自己的话</option>
+                    <option value="peer">对方的话</option>
+                    <option value="both">双方的话</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="select-desktop-subtitle-content">显示内容</label>
+                  <select id="select-desktop-subtitle-content">
+                    <option value="both">原文＋译文</option>
+                    <option value="original">仅原文</option>
+                    <option value="translation">仅译文</option>
+                  </select>
+                </div>
+              </div>
+              <div class="slider-field">
+                <label class="field-label" for="range-desktop-subtitle-max-turns">每人保留轮次</label>
+                <input type="range" id="range-desktop-subtitle-max-turns" min="1" max="5" step="1" value="1" />
+                <output id="desktop-subtitle-max-turns-value" class="range-value" for="range-desktop-subtitle-max-turns">1 轮</output>
+              </div>
+              <div class="slider-field">
+                <label class="field-label" for="range-desktop-subtitle-opacity">整体不透明度</label>
+                <input type="range" id="range-desktop-subtitle-opacity" min="20" max="100" step="1" value="100" />
+                <output id="desktop-subtitle-opacity-value" class="range-value" for="range-desktop-subtitle-opacity">100%</output>
+              </div>
+              <p class="hint">混合音频请选择「双方的话」。原文和译文分别使用我的原文、我的译文样式。</p>
+            </section>
+
+            <section class="subtitle-settings-group" aria-labelledby="subtitle-style-title">
+              <h3 id="subtitle-style-title">文字样式</h3>
+              <fieldset class="subtitle-style-targets">
+                <legend class="field-label">选择要调整的文字</legend>
+                <div class="subtitle-style-selector">
+                  <label><input type="radio" name="subtitle-style-target" value="self" checked /><span>我的原文</span></label>
+                  <label><input type="radio" name="subtitle-style-target" value="selfTranslation" /><span>我的译文</span></label>
+                  <label><input type="radio" name="subtitle-style-target" value="peer" /><span>对方原文</span></label>
+                  <label><input type="radio" name="subtitle-style-target" value="peerTranslation" /><span>对方译文</span></label>
+                </div>
+              </fieldset>
               <div class="field-row">
                 <div class="field">
                   <label class="field-label" for="select-desktop-subtitle-font-family">字体</label>
@@ -936,60 +960,39 @@
                 <output id="desktop-subtitle-font-size-value" class="range-value" for="range-desktop-subtitle-font-size">32px</output>
               </div>
               <div class="subtitle-style-options">
-                <label class="field-label" for="input-desktop-subtitle-font-color">颜色</label>
+                <label class="field-label" for="input-desktop-subtitle-font-color">文字颜色</label>
                 <input type="color" id="input-desktop-subtitle-font-color" value="#fff4a8" />
-                <label class="checkbox-option">
-                  <input type="checkbox" id="check-desktop-subtitle-font-bold" checked />粗体
-                </label>
-                <label class="checkbox-option">
-                  <input type="checkbox" id="check-desktop-subtitle-font-italic" />斜体
-                </label>
+                <label class="checkbox-option"><input type="checkbox" id="check-desktop-subtitle-font-bold" checked />粗体</label>
+                <label class="checkbox-option"><input type="checkbox" id="check-desktop-subtitle-font-italic" />斜体</label>
+                <label class="checkbox-option"><input type="checkbox" id="check-desktop-subtitle-font-shadow" checked />阴影</label>
               </div>
-            </fieldset>
-            <fieldset class="subtitle-style-group">
-              <legend>对方的字幕</legend>
-              <div class="field-row">
-                <div class="field">
-                  <label class="field-label" for="select-desktop-subtitle-peer-font-family">字体</label>
-                  <select id="select-desktop-subtitle-peer-font-family">
-                    <option value="system">系统默认</option>
-                    <option value="sans">无衬线（黑体）</option>
-                    <option value="serif">衬线（宋体）</option>
-                    <option value="mono">等宽字体</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label class="field-label" for="select-desktop-subtitle-peer-align">对齐方式</label>
-                  <select id="select-desktop-subtitle-peer-align">
-                    <option value="left">左对齐</option>
-                    <option value="center" selected>居中</option>
-                    <option value="right">右对齐</option>
-                  </select>
-                </div>
-              </div>
-              <div class="slider-field">
-                <label class="field-label" for="range-desktop-subtitle-peer-font-size">字号</label>
-                <input type="range" id="range-desktop-subtitle-peer-font-size" min="16" max="64" step="1" value="32" />
-                <output id="desktop-subtitle-peer-font-size-value" class="range-value" for="range-desktop-subtitle-peer-font-size">32px</output>
-              </div>
-              <div class="subtitle-style-options">
-                <label class="field-label" for="input-desktop-subtitle-peer-font-color">颜色</label>
-                <input type="color" id="input-desktop-subtitle-peer-font-color" value="#fff4a8" />
-                <label class="checkbox-option">
-                  <input type="checkbox" id="check-desktop-subtitle-peer-font-bold" checked />粗体
-                </label>
-                <label class="checkbox-option">
-                  <input type="checkbox" id="check-desktop-subtitle-peer-font-italic" />斜体
-                </label>
-              </div>
-            </fieldset>
+            </section>
           </div>
-          <label class="checkbox-option">
-            <input type="checkbox" id="check-desktop-subtitle-locked" />
-            <span class="checkbox-label">锁定桌面字幕（鼠标穿透）</span>
-          </label>
-          <p class="hint">锁定后，鼠标操作会落到下方应用。可在此处解锁，或从实时页选择「更多 → 解锁桌面字幕」。</p>
-          <p class="hint">桌面字幕设置会自动保存。Qwen 双向通话可同时显示双方发言，关闭双向时仅采集对方。其他引擎按麦克风和系统声音区分双方，同时采集时请选择「双方的话」查看混合音频。混合音频使用「我的字幕」样式。</p>
+
+          <section class="subtitle-settings-group" aria-labelledby="subtitle-lock-title">
+            <h3 id="subtitle-lock-title">锁定与鼠标</h3>
+            <div class="subtitle-lock-options">
+              <div>
+                <label class="checkbox-option">
+                  <input type="checkbox" id="check-desktop-subtitle-locked" aria-describedby="desktop-subtitle-lock-hint" />
+                  <span class="checkbox-label">锁定桌面字幕（鼠标穿透）</span>
+                </label>
+                <p class="hint" id="desktop-subtitle-lock-hint">锁定后可直接操作下方应用。在此处或「更多 → 解锁桌面字幕」解锁。</p>
+              </div>
+              <div>
+                <label class="checkbox-option">
+                  <input type="checkbox" id="check-desktop-subtitle-cursor-reveal" aria-describedby="desktop-subtitle-reveal-hint" />
+                  <span class="checkbox-label">锁定时隐藏鼠标周围的字幕</span>
+                </label>
+                <p class="hint" id="desktop-subtitle-reveal-hint">鼠标经过时，圆形范围内的字幕变透明，移开后恢复。</p>
+                <fieldset id="desktop-subtitle-radius-field" class="slider-field" disabled>
+                  <label class="field-label" for="range-desktop-subtitle-cursor-radius">透视半径</label>
+                  <input type="range" id="range-desktop-subtitle-cursor-radius" min="24" max="240" step="1" value="80" />
+                  <output id="desktop-subtitle-cursor-radius-value" class="range-value" for="range-desktop-subtitle-cursor-radius">80px</output>
+                </fieldset>
+              </div>
+            </div>
+          </section>
         </div>
       </div>
 

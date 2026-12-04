@@ -10,7 +10,10 @@ import { QwenSettingsUI as RealQwenSettingsUI } from '../src/js/qwen-settings.js
 import { hasRememberedEngine } from '../src/js/engine-startup.js';
 import { DiagnosticLogger } from '../src/js/diagnostics.js';
 import { QwenAudioControls as RealQwenAudioControls, isQwenMixSetting } from '../src/js/qwen-audio-controls.js';
-import { normalizeDesktopSubtitleMaxTurns, readDesktopSubtitleAppearance } from '../src/js/desktop-subtitle-appearance.js';
+import {
+    DESKTOP_SUBTITLE_STYLE_PREFIXES, normalizeDesktopSubtitleCursorRadius, normalizeDesktopSubtitleGrouping,
+    normalizeDesktopSubtitleMaxTurns, readDesktopSubtitleAppearance,
+} from '../src/js/desktop-subtitle-appearance.js';
 
 // Exercise the real controller without importing desktop-only dependencies or booting the app.
 const source = readFileSync(new URL('../src/js/app.js', import.meta.url), 'utf8');
@@ -112,11 +115,23 @@ function fixture(initialSettings = {}) {
         element(id).innerHTML = html.match(new RegExp(`<select id="${id}">([\\s\\S]*?)</select>`))[1];
         element(id).value = value;
     }
+    const styleTargets = [...html.matchAll(/name="subtitle-style-target" value="(\w+)"( checked)?/g)].map(match => {
+        const radio = new Element();
+        radio.value = match[1];
+        radio.checked = Boolean(match[2]);
+        return radio;
+    });
     const document = {
         getElementById: element,
         createElement: () => new Element(),
-        querySelectorAll: selector => selector === '#engine-pill .engine-pill-btn' ? pills : [],
-        querySelector: selector => selector === 'input[name="audio-source"]:checked' ? { value: 'system' } : null,
+        querySelectorAll: selector => {
+            if (selector === 'input[name="subtitle-style-target"]') return styleTargets;
+            return selector === '#engine-pill .engine-pill-btn' ? pills : [];
+        },
+        querySelector: selector => {
+            if (selector === 'input[name="subtitle-style-target"]:checked') return styleTargets.find(radio => radio.checked);
+            return selector === 'input[name="audio-source"]:checked' ? { value: 'system' } : null;
+        },
     };
     const settingsManager = {
         async load() { events.push('settings:load'); return { ...saved }; },
@@ -132,6 +147,7 @@ function fixture(initialSettings = {}) {
     const App = vm.runInNewContext(appClass, {
         settingsManager, document, QWEN_LANGS, validateQwenCall, languageName, hasRememberedEngine, isQwenMixSetting, DiagnosticLogger,
         readDesktopSubtitleAppearance, normalizeDesktopSubtitleMaxTurns,
+        DESKTOP_SUBTITLE_STYLE_PREFIXES, normalizeDesktopSubtitleCursorRadius, normalizeDesktopSubtitleGrouping,
         window: { __TAURI__: { core: {} } },
         TranscriptUI: class {
             configure() {}
@@ -795,22 +811,19 @@ test('desktop sliders preview immediately and committing opacity preserves an un
     assert.equal(f.saved().desktop_subtitle_font_size, 48);
 });
 
-test('desktop speaker styles and context controls use separate saved values', async () => {
+test('desktop controls store four independent text styles and apply grouping and cursor preferences', async () => {
     const f = fixture({ ...desktopAppearance, desktop_subtitle_peer_font_size: 32, font_size: 18 });
     await f.app._initDesktopSubtitles();
     f.app._bindDesktopSubtitleControls();
     f.app._applyDesktopSubtitleDisplay(f.saved());
-    const changes = [
-        ['range-desktop-subtitle-peer-font-size', '44', 'desktop_subtitle_peer_font_size', 44],
-        ['select-desktop-subtitle-peer-font-family', 'mono', 'desktop_subtitle_peer_font_family', 'mono'],
-        ['input-desktop-subtitle-peer-font-color', '#abcdef', 'desktop_subtitle_peer_font_color', '#abcdef'],
-        ['select-desktop-subtitle-peer-align', 'left', 'desktop_subtitle_peer_align', 'left'],
-        ['select-desktop-subtitle-align', 'right', 'desktop_subtitle_align', 'right'],
-        ['check-desktop-subtitle-peer-font-bold', false, 'desktop_subtitle_peer_font_bold', false],
-        ['check-desktop-subtitle-peer-font-italic', true, 'desktop_subtitle_peer_font_italic', true],
-        ['range-desktop-subtitle-max-turns', '4', 'desktop_subtitle_max_turns', 4],
-    ];
-    for (const [id, input, key, expected] of changes) {
+    const selectStyle = value => {
+        const radios = f.document.querySelectorAll('input[name="subtitle-style-target"]');
+        for (const radio of radios) radio.checked = radio.value === value;
+        const selected = radios.find(radio => radio.checked);
+        assert.ok(selected, `missing style selector ${value}`);
+        selected.dispatch('change');
+    };
+    const change = async (id, input, key, expected) => {
         assert.ok(html.includes(`id="${id}"`), `missing control ${id}`);
         const control = f.element(id);
         if (control.type === 'checkbox') control.checked = input;
@@ -824,9 +837,36 @@ test('desktop speaker styles and context controls use separate saved values', as
         f.pendingSaves.at(-1).resolve();
         await nextTurn();
         assert.equal(f.saved()[key], expected);
-    }
+    };
+    selectStyle('peer');
+    await change('range-desktop-subtitle-font-size', '44', 'desktop_subtitle_peer_font_size', 44);
+    await change('select-desktop-subtitle-font-family', 'mono', 'desktop_subtitle_peer_font_family', 'mono');
+    await change('input-desktop-subtitle-font-color', '#abcdef', 'desktop_subtitle_peer_font_color', '#abcdef');
+    await change('select-desktop-subtitle-align', 'left', 'desktop_subtitle_peer_align', 'left');
+    await change('check-desktop-subtitle-font-bold', false, 'desktop_subtitle_peer_font_bold', false);
+    await change('check-desktop-subtitle-font-italic', true, 'desktop_subtitle_peer_font_italic', true);
+    selectStyle('self');
+    await change('select-desktop-subtitle-align', 'right', 'desktop_subtitle_align', 'right');
+    selectStyle('peerTranslation');
+    await change('check-desktop-subtitle-font-shadow', false, 'desktop_subtitle_peer_translation_font_shadow', false);
+    selectStyle('selfTranslation');
+    assert.equal(f.element('check-desktop-subtitle-font-shadow').checked, true);
+    await change('range-desktop-subtitle-font-size', '24', 'desktop_subtitle_translation_font_size', 24);
+    assert.equal(f.element('desktop-subtitle-font-size-value').textContent, '24px');
+    await change('range-desktop-subtitle-max-turns', '4', 'desktop_subtitle_max_turns', 4);
+    await change('select-desktop-subtitle-grouping', 'viewer', 'desktop_subtitle_grouping', 'viewer');
+    assert.match(f.element('desktop-subtitle-grouping-hint').textContent, /我的原文和对方的译文/);
+    assert.equal(f.element('desktop-subtitle-radius-field').disabled, true);
+    await change('check-desktop-subtitle-cursor-reveal', true, 'desktop_subtitle_cursor_reveal', true);
+    assert.equal(f.element('desktop-subtitle-radius-field').disabled, false);
+    await change('range-desktop-subtitle-cursor-radius', '130', 'desktop_subtitle_cursor_radius', 130);
+    assert.equal(f.element('desktop-subtitle-cursor-radius-value').textContent, '130px');
     assert.equal(f.element('desktop-subtitle-max-turns-value').textContent, '4 轮');
-    assert.equal(f.element('desktop-subtitle-peer-font-size-value').textContent, '44px');
+    selectStyle('peerTranslation');
+    assert.equal(f.element('check-desktop-subtitle-font-shadow').checked, false);
+    selectStyle('peer');
+    assert.equal(f.element('desktop-subtitle-font-size-value').textContent, '44px');
+    selectStyle('self');
     assert.equal(f.element('desktop-subtitle-font-size-value').textContent, '32px');
     assert.equal(f.saved().desktop_subtitle_font_color, '#fff4a8');
     assert.equal(f.saved().font_size, 18);

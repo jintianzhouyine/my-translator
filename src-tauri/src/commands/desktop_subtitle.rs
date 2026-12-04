@@ -6,13 +6,38 @@ const WINDOW_LABEL: &str = "desktop-subtitle";
 const DEFAULT_HEIGHT: f64 = 180.0;
 
 /// Only the selected visible text crosses into the subtitle webview.
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
-#[serde(default)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
 pub struct DesktopSubtitlePayload {
     pub enabled: bool,
     pub rows: Vec<SubtitleRow>,
     pub locked: bool,
+    pub grouping: SubtitleGrouping,
+    pub cursor_reveal: bool,
+    pub cursor_radius: u32,
     pub appearance: DesktopSubtitleAppearance,
+}
+
+impl Default for DesktopSubtitlePayload {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            rows: Vec::new(),
+            locked: false,
+            grouping: SubtitleGrouping::Speaker,
+            cursor_reveal: false,
+            cursor_radius: 80,
+            appearance: Default::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum SubtitleGrouping {
+    Viewer,
+    #[serde(other)]
+    Speaker,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
@@ -24,12 +49,16 @@ pub struct SubtitleRow {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct DesktopSubtitleAppearance {
     pub opacity: f64,
     #[serde(rename = "self")]
     pub own: SubtitleTextStyle,
     pub peer: SubtitleTextStyle,
+    #[serde(rename = "selfTranslation", skip_serializing_if = "Option::is_none")]
+    pub own_translation: Option<SubtitleTextStyle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_translation: Option<SubtitleTextStyle>,
 }
 
 impl Default for DesktopSubtitleAppearance {
@@ -38,6 +67,8 @@ impl Default for DesktopSubtitleAppearance {
             opacity: 1.0,
             own: Default::default(),
             peer: Default::default(),
+            own_translation: None,
+            peer_translation: None,
         }
     }
 }
@@ -51,6 +82,7 @@ pub struct SubtitleTextStyle {
     pub align: String,
     pub bold: bool,
     pub italic: bool,
+    pub shadow: bool,
 }
 
 impl Default for SubtitleTextStyle {
@@ -62,6 +94,7 @@ impl Default for SubtitleTextStyle {
             align: "center".to_string(),
             bold: true,
             italic: false,
+            shadow: true,
         }
     }
 }
@@ -94,6 +127,12 @@ impl DesktopSubtitleAppearance {
         };
         self.own.normalize();
         self.peer.normalize();
+        for style in [&mut self.own_translation, &mut self.peer_translation]
+            .into_iter()
+            .flatten()
+        {
+            style.normalize();
+        }
         self
     }
 }
@@ -101,35 +140,43 @@ impl DesktopSubtitleAppearance {
 impl DesktopSubtitlePayload {
     /// Allow one line per available text in each turn; longer sentences can scroll.
     fn preferred_height(&self) -> f64 {
-        let mut height = DEFAULT_HEIGHT;
-        for speaker in ["我", "对方", "混合音频"] {
-            let mut column: f64 = 64.0; // Window padding and speaker heading.
-            let style = if speaker == "对方" {
-                &self.appearance.peer
-            } else {
-                &self.appearance.own
-            };
-            let line_height = f64::from(style.font_size) * 1.32;
-            let visible_turns = self
-                .rows
-                .iter()
-                .filter(|row| row.speaker == speaker)
-                .filter_map(
-                    |row| match (row.original.is_empty(), row.translation.is_empty()) {
-                        (true, true) => None,
-                        (false, false) => Some(2.0 * line_height + 3.0),
-                        _ => Some(line_height),
-                    },
-                );
-            for (index, turn_height) in visible_turns.enumerate() {
-                column += turn_height;
-                if index > 0 {
-                    column += 10.0;
-                }
+        let appearance = &self.appearance;
+        let mut heights = [0.0; 3];
+        let mut add_line = |column: usize, style: &SubtitleTextStyle, gap: f64| {
+            if heights[column] > 0.0 {
+                heights[column] += gap;
             }
-            height = height.max(column.ceil());
+            heights[column] += f64::from(style.font_size) * 1.32;
+        };
+        for row in &self.rows {
+            let (source, viewer, original, translation) = match row.speaker.as_str() {
+                "我" => (0, 1, &appearance.own, &appearance.own_translation),
+                "对方" => (1, 0, &appearance.peer, &appearance.peer_translation),
+                "混合音频" => (2, 2, &appearance.own, &appearance.own_translation),
+                _ => continue,
+            };
+            if !row.original.is_empty() {
+                add_line(source, original, 10.0);
+            }
+            if !row.translation.is_empty() {
+                let target = if self.grouping == SubtitleGrouping::Viewer {
+                    viewer
+                } else {
+                    source
+                };
+                let gap = if target == source && !row.original.is_empty() {
+                    3.0
+                } else {
+                    10.0
+                };
+                add_line(target, translation.as_ref().unwrap_or(original), gap);
+            }
         }
-        height
+        // Reserve 64 logical pixels for the heading and window padding.
+        heights
+            .into_iter()
+            .map(|h| (h + 64.0).ceil())
+            .fold(DEFAULT_HEIGHT, f64::max)
     }
 }
 
@@ -189,6 +236,20 @@ pub struct DesktopSubtitleState(
     tokio::sync::Mutex<WindowSizing>,
 );
 
+fn hide_subtitle_window(window: &tauri::WebviewWindow) -> Result<(), String> {
+    window.hide().map_err(|error| error.to_string())?;
+    // The hidden webview is reused. Stop cursor sampling even if it receives
+    // no document visibility event from the platform.
+    if let Err(error) = window.emit_to(
+        WINDOW_LABEL,
+        "desktop-subtitle-update",
+        DesktopSubtitlePayload::default(),
+    ) {
+        eprintln!("[desktop subtitle] hide notification: {error}");
+    }
+    Ok(())
+}
+
 fn hide_and_notify(app: &AppHandle) -> Result<(), String> {
     app.state::<DesktopSubtitleState>()
         .0
@@ -196,7 +257,7 @@ fn hide_and_notify(app: &AppHandle) -> Result<(), String> {
         .map_err(|error| error.to_string())?
         .enabled = false;
     if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
-        window.hide().map_err(|error| error.to_string())?;
+        hide_subtitle_window(&window)?;
     }
     app.emit_to("main", "desktop-subtitle-closed", ())
         .map_err(|error| error.to_string())
@@ -212,13 +273,14 @@ pub async fn set_desktop_subtitle(
     let mut sizing = state.1.lock().await;
     let payload = DesktopSubtitlePayload {
         appearance: payload.appearance.normalized(),
+        cursor_radius: payload.cursor_radius.clamp(24, 240),
         ..payload
     };
     *state.0.lock().map_err(|error| error.to_string())? = payload.clone();
 
     if !payload.enabled {
         if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
-            window.hide().map_err(|error| error.to_string())?;
+            hide_subtitle_window(&window)?;
         }
         return Ok(());
     }
@@ -319,15 +381,18 @@ mod tests {
     #[test]
     fn independently_styled_duplex_rows_survive_snapshot_roundtrip() {
         let value = serde_json::json!({
-            "enabled": true, "locked": true,
+            "enabled": true, "locked": true, "grouping": "viewer",
+            "cursorReveal": true, "cursorRadius": 48,
             "rows": [
                 {"speaker":"我","original":"你好！","translation":"Hello!"},
                 {"speaker":"对方","original":"Hi!","translation":"嗨！"}
             ],
             "appearance": {
                 "opacity":0.6,
-                "self":{"fontFamily":"serif","fontSize":48,"color":"#Aa88ff","align":"left","bold":false,"italic":true},
-                "peer":{"fontFamily":"mono","fontSize":36,"color":"#3311ff","align":"right","bold":true,"italic":false}
+                "self":{"fontFamily":"serif","fontSize":48,"color":"#Aa88ff","align":"left","bold":false,"italic":true,"shadow":true},
+                "selfTranslation":{"fontFamily":"sans","fontSize":32,"color":"#ffffff","align":"right","bold":true,"italic":false,"shadow":false},
+                "peer":{"fontFamily":"mono","fontSize":36,"color":"#3311ff","align":"right","bold":true,"italic":false,"shadow":true},
+                "peerTranslation":{"fontFamily":"system","fontSize":24,"color":"#000000","align":"center","bold":false,"italic":true,"shadow":false}
             }
         });
         let payload: DesktopSubtitlePayload = serde_json::from_value(value.clone()).unwrap();
@@ -380,6 +445,32 @@ mod tests {
         assert_eq!(
             payload.preferred_height(),
             (64.0_f64 + 168.0 * 1.32 + 3.0 + 10.0).ceil()
+        );
+    }
+
+    #[test]
+    fn viewer_height_uses_each_source_style_and_separates_conversation_turns() {
+        let mut payload: DesktopSubtitlePayload = serde_json::from_value(serde_json::json!({
+            "rows": [
+                {"speaker":"对方", "original":"A", "translation":"甲"},
+                {"speaker":"我", "original":"乙", "translation":"B"},
+                {"speaker":"我", "original":"丙"}
+            ],
+            "appearance": {
+                "self":{"fontSize":42}, "selfTranslation":{"fontSize":20},
+                "peer":{"fontSize":32}, "peerTranslation":{"fontSize":52}
+            },
+            "grouping":"viewer"
+        }))
+        .unwrap();
+        assert_eq!(
+            payload.preferred_height(),
+            (64.0_f64 + 136.0 * 1.32 + 20.0).ceil()
+        );
+        payload.grouping = super::SubtitleGrouping::Speaker;
+        assert_eq!(
+            payload.preferred_height(),
+            (64.0_f64 + 104.0 * 1.32 + 13.0).ceil()
         );
     }
 }

@@ -16,7 +16,30 @@ export function normalizeDesktopSubtitleMaxTurns(value) {
     return Math.round(bounded(value, 1, 1, DESKTOP_SUBTITLE_MAX_TURNS));
 }
 
-const defaultStyle = { fontFamily: 'system', fontSize: 32, color: '#fff4a8', align: 'center', bold: true, italic: false };
+export function normalizeDesktopSubtitleGrouping(value) {
+    return value === 'viewer' ? 'viewer' : 'speaker';
+}
+
+export function normalizeDesktopSubtitleCursorRadius(value) {
+    return Math.round(bounded(value, 80, 24, 240));
+}
+
+export const DESKTOP_SUBTITLE_STYLE_PREFIXES = Object.freeze({
+    self: 'desktop_subtitle',
+    selfTranslation: 'desktop_subtitle_translation',
+    peer: 'desktop_subtitle_peer',
+    peerTranslation: 'desktop_subtitle_peer_translation',
+});
+
+const styleFields = Object.entries({
+    fontFamily: 'font_family', fontSize: 'font_size', color: 'font_color',
+    align: 'align', bold: 'font_bold', italic: 'font_italic', shadow: 'font_shadow',
+});
+
+const defaultStyle = {
+    fontFamily: 'system', fontSize: 32, color: '#fff4a8', align: 'center',
+    bold: true, italic: false, shadow: true,
+};
 
 function normalizeStyle(value, fallback) {
     return {
@@ -26,6 +49,7 @@ function normalizeStyle(value, fallback) {
         align: ['left', 'center', 'right'].includes(value.align) ? value.align : fallback.align,
         bold: typeof value.bold === 'boolean' ? value.bold : fallback.bold,
         italic: typeof value.italic === 'boolean' ? value.italic : fallback.italic,
+        shadow: typeof value.shadow === 'boolean' ? value.shadow : fallback.shadow,
     };
 }
 
@@ -34,38 +58,34 @@ export function normalizeDesktopSubtitleAppearance(appearance) {
     const value = appearance ?? {};
     const self = normalizeStyle(value.self ?? value, defaultStyle);
     const peer = normalizeStyle(value.peer ?? {}, self);
-    return { opacity: bounded(value.opacity, 1, 0.2, 1), self, peer };
-}
-
-function readStyle(settings, prefix) {
     return {
-        fontFamily: settings[prefix + '_font_family'],
-        fontSize: settings[prefix + '_font_size'],
-        color: settings[prefix + '_font_color'],
-        align: settings[prefix + '_align'],
-        bold: settings[prefix + '_font_bold'],
-        italic: settings[prefix + '_font_italic'],
+        opacity: bounded(value.opacity, 1, 0.2, 1),
+        self, peer,
+        selfTranslation: normalizeStyle(value.selfTranslation ?? {}, self),
+        peerTranslation: normalizeStyle(value.peerTranslation ?? {}, peer),
     };
 }
 
 export function readDesktopSubtitleAppearance(settings = {}) {
-    return normalizeDesktopSubtitleAppearance({
-        opacity: settings.desktop_subtitle_opacity,
-        self: readStyle(settings, 'desktop_subtitle'),
-        peer: readStyle(settings, 'desktop_subtitle_peer'),
-    });
+    const appearance = { opacity: settings.desktop_subtitle_opacity };
+    for (const [target, prefix] of Object.entries(DESKTOP_SUBTITLE_STYLE_PREFIXES)) {
+        const style = {};
+        for (const [property, suffix] of styleFields) {
+            style[property] = settings[`${prefix}_${suffix}`];
+        }
+        appearance[target] = style;
+    }
+    return normalizeDesktopSubtitleAppearance(appearance);
 }
 
-/** Materialize the previous shared style before either speaker's controls can edit it. */
+/** Seed each independent text style from its speaker's old settings before the first edit. */
 export function migrateDesktopSubtitleSettings(settings) {
-    const { peer } = readDesktopSubtitleAppearance(settings);
-    return {
-        ...settings,
-        desktop_subtitle_peer_font_family: peer.fontFamily,
-        desktop_subtitle_peer_font_size: peer.fontSize,
-        desktop_subtitle_peer_font_color: peer.color,
-        desktop_subtitle_peer_align: peer.align,
-        desktop_subtitle_peer_font_bold: peer.bold,
-        desktop_subtitle_peer_font_italic: peer.italic,
-    };
+    const appearance = readDesktopSubtitleAppearance(settings);
+    const migrated = { ...settings };
+    for (const [target, prefix] of Object.entries(DESKTOP_SUBTITLE_STYLE_PREFIXES)) {
+        for (const [property, suffix] of styleFields) {
+            migrated[`${prefix}_${suffix}`] = appearance[target][property];
+        }
+    }
+    return migrated;
 }
