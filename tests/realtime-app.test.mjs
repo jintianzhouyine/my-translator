@@ -4,12 +4,16 @@ import { readFileSync } from 'node:fs';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import vm from 'node:vm';
 import { OpenAiRealtimeClient as RealOpenAiRealtimeClient } from '../src/js/openai-realtime-client.js';
+import { QwenCallController, validateQwenCall } from '../src/js/qwen-call.js';
 import { DiagnosticLogger } from '../src/js/diagnostics.js';
+import { isTerminalRealtimeError } from '../src/js/realtime-recovery.js';
 
 const source = readFileSync(new URL('../src/js/app.js', import.meta.url), 'utf8');
 const appClass = `${source.slice(source.indexOf('class App {'), source.lastIndexOf('// Initialize on DOM ready'))}\nApp;`
     .replace("await import('./openai-realtime-client.js')", 'await Promise.resolve({ OpenAiRealtimeClient: InjectedOpenAiClient })')
-    .replace("await import('./openai-audio-output-queue.js')", 'await Promise.resolve({ OpenAiAudioOutputQueue: InjectedOutputQueue })');
+    .replace("await import('./openai-audio-output-queue.js')", 'await Promise.resolve({ OpenAiAudioOutputQueue: InjectedOutputQueue })')
+    .replace("import('./qwen-realtime-client.js')", 'Promise.resolve({ QwenRealtimeClient: InjectedQwenClient })')
+    .replace("import('./qwen-call.js')", 'Promise.resolve({ QwenCallController: InjectedQwenController })');
 
 function deferred() {
     let resolve, reject;
@@ -18,21 +22,41 @@ function deferred() {
 }
 
 function fixture({ diagnostics = false } = {}) {
-    let now = 0, nextTimer = 0;
+    let now = 100_000, nextTimer = 0;
     const timers = new Map();
+    function schedule(fn, delay) {
+        const id = ++nextTimer;
+        timers.set(id, { fn, at: now + delay });
+        return id;
+    }
     const starts = [], clients = [], captures = [], captureErrors = [], commands = [], toasts = [], statuses = [], segments = [], diagnosticEntries = [];
+    const chunks = [];
+    const qwenClients = [];
+    let duplexCapture;
+    const sessionStore = {
+        beginChunk(settings) { chunks.push(structuredClone(settings)); },
+        addSegment(source, target) { segments.push([source, target]); },
+        endChunk() {}, async persist() { return 'skipped'; },
+        isEmpty: () => segments.length === 0, init() { chunks.length = 0; },
+    };
     let nativeStart = async () => {};
     let captureRunning = false;
     const elements = new Map();
     const makeElement = () => ({ textContent: '', disabled: false, style: {}, handlers: {},
-        classList: { add() {}, remove() {} }, addEventListener(event, listener) { this.handlers[event] = listener; },
+        classList: { add() {}, remove() {}, toggle() {} }, addEventListener(event, listener) { this.handlers[event] = listener; },
         remove() {},
     });
     const element = id => {
         if (!elements.has(id)) elements.set(id, makeElement());
         return elements.get(id);
     };
-    const document = { getElementById: element, querySelector: () => null, createElement: makeElement,
+    let activity = 'live';
+    let settingsVisible = false;
+    element('settings-view').classList.toggle = (name, active) => {
+        if (name === 'active') settingsVisible = active;
+    };
+    const document = { ...makeElement(), getElementById: element, createElement: makeElement,
+        querySelector: selector => selector === '#settings-view.active' && settingsVisible ? element('settings-view') : null,
         body: { appendChild() {} } };
     class Channel {}
     async function invoke(command, args) {
@@ -51,50 +75,62 @@ function fixture({ diagnostics = false } = {}) {
             await nativeStart(); captureRunning = true;
         }
         if (command === 'stop_capture') captureRunning = false;
+        if (command === 'start_duplex_capture') duplexCapture = args.onAudio;
+        if (command === 'stop_duplex_capture') duplexCapture?.onmessage({ type: 'stopped' });
+        if (command === 'start_translation_output') return 17;
         if (command === 'check_mlx_setup') return JSON.stringify({ ready: true });
     }
     class OpenAiRealtimeClient extends RealOpenAiRealtimeClient {
         constructor() {
             super({ invoke, Channel,
-                setTimeout(fn, delay) { const id = ++nextTimer; timers.set(id, { fn, at: now + delay }); return id; },
+                setTimeout: schedule,
                 clearTimeout(id) { timers.delete(id); },
             });
             clients.push(this);
         }
     }
-    const settings = { openai_api_key: 'test-key', source_language: 'en', target_language: 'zh' };
+    const settings = { translation_mode: 'openai', openai_api_key: 'test-key', source_language: 'en', target_language: 'zh' };
     const App = vm.runInNewContext(appClass, {
         InjectedOpenAiClient: OpenAiRealtimeClient, InjectedOutputQueue: class { flush() {} close() {} },
-        invoke, Channel, document, getCurrentWindow: () => ({}), window: { __TAURI__: { core: { Channel } } },
+        InjectedQwenClient: class {
+            constructor() { qwenClients.push(this); }
+            async connect() {}
+            async disconnect() {}
+        },
+        InjectedQwenController: QwenCallController, validateQwenCall,
+        invoke, Channel, document, isTerminalRealtimeError,
+        getCurrentWindow: () => ({}), getActivity: () => activity, window: { __TAURI__: { core: { Channel } } },
+        Date: class extends Date { static now() { return now; } },
         console: { log() {}, error() {}, warn() {} },
-        sessionStore: { addSegment: (source, target) => segments.push([source, target]),
-            endChunk() {}, async persist() { return 'skipped'; } },
+        sessionStore,
         elevenLabsTTS: { disconnect() {} }, edgeTTSRust: { disconnect() {} }, audioPlayer: { stop() {} },
         settingsManager: { get: () => ({ ...settings }) },
         getAppVersion: async () => '0.0.0-test', PROJECT_URL: 'https://example.test/project',
         PROJECT_ISSUES_URL: 'https://example.test/issues', openProjectUrl: async () => {},
         setLiveBadge() {}, startAutoHideWatch() {}, stopAutoHideWatch() {}, requestAnimationFrame: fn => fn(),
-        setTimeout: (fn, delay) => delay >= 2000 ? 0 : setTimeout(fn, delay), clearTimeout,
+        setTimeout: schedule, clearTimeout: id => timers.delete(id),
     });
     const app = new App();
     app.isRunning = true;
     app.translationMode = 'openai';
     app._startGeneration = 1;
-    app._updateStartButton = () => {};
     app._setEnginePillLocked = () => {};
-    app._showToast = (message, kind) => {
+    app._populateSettingsForm = () => {};
+    app._showSettingsScreen = () => {};
+    app._showToast = (message, kind, details) => {
         toasts.push({ message, kind });
-        if (diagnostics) App.prototype._showToast.call(app, message, kind);
+        if (diagnostics) App.prototype._showToast.call(app, message, kind, details);
     };
     app._updateStatus = state => {
         statuses.push(state);
-        if (diagnostics) App.prototype._updateStatus.call(app, state);
+        App.prototype._updateStatus.call(app, state);
     };
     if (diagnostics) app.diagnostics = new DiagnosticLogger({ invoke, context: () => ({
         engine: app.translationMode, source: app.currentSource, generation: app._startGeneration,
     }) });
     app.transcriptUI = { setProvisional() {}, setSourceProvisional() {}, addOriginal() {}, addTranslation() {},
-        clearSourceProvisional() {}, clearProvisional() {}, removeStatusMessage() {} };
+        clearSourceProvisional() {}, clearProvisional() {}, removeStatusMessage() {},
+        hasContent: () => segments.length > 0, showListening() {} };
     async function tick(ms) {
         now += ms;
         for (const [id, timer] of [...timers]) {
@@ -109,8 +145,23 @@ function fixture({ diagnostics = false } = {}) {
         event(starts.length - 1, { type: 'status', state: 'ready' });
         await starting;
     }
-    return { app, starts, clients, captures, captureErrors, commands, statuses, toasts, segments, timers, settings, tick, event, start, diagnosticEntries, element,
-        setNativeStart: fn => { nativeStart = fn; }, captureRunning: () => captureRunning };
+    async function startSession() {
+        app.isRunning = false;
+        const starting = app.start();
+        await nextTurn();
+        event(starts.length - 1, { type: 'status', state: 'ready' });
+        await starting;
+    }
+    return {
+        app, starts, clients, qwenClients, captures, captureErrors, commands, statuses, toasts,
+        segments, chunks, sessionStore, timers, settings, tick, event, start, startSession, diagnosticEntries, element, document,
+        setActivity(nextActivity) {
+            const previous = activity;
+            activity = nextActivity;
+            app._onActivityChanged({ activity, previous });
+        },
+        setNativeStart: fn => { nativeStart = fn; }, captureRunning: () => captureRunning,
+    };
 }
 
 test('OpenAI fatal error immediately clears running state and releases capture once', async () => {
@@ -227,6 +278,225 @@ test('native capture failure clears the running state and stale errors cannot st
     assert.equal(f.app.isRunning, true);
     assert.equal(f.captureRunning(), true);
     await f.app.pause();
+});
+
+test('one automatic restart waits for cleanup and continues the same session after a capture failure', async () => {
+    const f = fixture({ diagnostics: true });
+    await f.startSession();
+    const sessionStart = f.app.sessionStartTime;
+    f.clients[0].onSegment('first', '第一句');
+    const saving = deferred();
+    f.sessionStore.persist = () => saving.promise;
+    f.captureErrors[0].onmessage('device disconnected');
+    f.captureErrors[0].onmessage('device disconnected again');
+    await f.tick(6000);
+    assert.equal(f.app.isRunning, false);
+    assert.equal(f.starts.length, 1, 'a new native session must wait for the previous save');
+    assert.equal(f.commands.filter(command => command === 'stop_capture').length, 1);
+
+    saving.resolve('skipped');
+    await nextTurn();
+    await f.tick(2999);
+    assert.equal(f.starts.length, 1);
+    await f.tick(1);
+    assert.equal(f.starts.length, 2);
+    f.event(1, { type: 'status', state: 'ready' });
+    await nextTurn();
+    f.clients[1].onSegment('second', '第二句');
+    assert.equal(f.app.isRunning, true);
+    assert.equal(f.captureRunning(), true);
+    assert.equal(f.captures.length, 2);
+    assert.equal(f.app.sessionStartTime, sessionStart);
+    assert.deepEqual(f.segments, [['first', '第一句'], ['second', '第二句']]);
+    assert.deepEqual(f.chunks, Array(2).fill({ engine: 'openai', sourceLang: 'en', targetLang: 'zh' }));
+    await f.app.diagnostics.flush();
+    const scheduled = f.diagnosticEntries.filter(entry => entry.event === 'retry_scheduled' && entry.reason === 'auto_failure');
+    assert.equal(scheduled.length, 1);
+    assert.equal(scheduled[0].attempt, 1);
+    assert.equal(f.diagnosticEntries.filter(entry => entry.event === 'live_started' && entry.reason === 'auto_failure').length, 1);
+    await f.app.pause();
+});
+
+test('manual pause during failure cleanup cancels recovery before its timer can be armed', async () => {
+    const f = fixture(); await f.startSession();
+    const saving = deferred();
+    f.sessionStore.persist = () => saving.promise;
+    f.captureErrors[0].onmessage('device disconnected');
+    const pausing = f.app.pause();
+    saving.resolve('skipped');
+    await pausing;
+    await f.tick(60000);
+    assert.equal(f.starts.length, 1);
+    assert.equal(f.app.isRunning, false);
+    assert.equal(f.captureRunning(), false);
+});
+
+test('ending the session while waiting for recovery keeps the microphone stopped', async () => {
+    const f = fixture(); await f.startSession();
+    f.captureErrors[0].onmessage('device disconnected');
+    await nextTurn();
+    await f.tick(1000);
+    await f.app.stopSession();
+    await f.tick(60000);
+    assert.equal(f.app.sessionStartTime, null);
+    assert.equal(f.starts.length, 1);
+    assert.equal(f.captureRunning(), false);
+});
+
+test('browsing the library before or after a failure preserves background recovery and the subtitle session', async () => {
+    for (const openBeforeFailure of [true, false]) {
+        const f = fixture();
+        f.app._showSessions = () => {};
+        await f.startSession();
+        const sessionStart = f.app.sessionStartTime;
+        f.clients[0].onSegment('first', '第一句');
+        if (openBeforeFailure) f.setActivity('library');
+        f.captureErrors[0].onmessage('device disconnected');
+        await nextTurn();
+        if (!openBeforeFailure) f.setActivity('library');
+        await f.tick(3000);
+        assert.equal(f.starts.length, 2);
+        f.event(1, { type: 'status', state: 'ready' });
+        await nextTurn();
+        f.clients[1].onSegment('second', '第二句');
+        assert.equal(f.captureRunning(), true);
+        assert.equal(f.app.sessionStartTime, sessionStart);
+        assert.deepEqual(f.segments, [['first', '第一句'], ['second', '第二句']]);
+        await f.app.pause();
+    }
+});
+
+test('a live failure while settings are already open never schedules a restart', async () => {
+    const f = fixture({ diagnostics: true }); await f.startSession();
+    f.app._showView('settings');
+    assert.equal(f.app.isRunning, true);
+    f.captureErrors[0].onmessage('device disconnected');
+    await nextTurn();
+    f.app._showView('overlay');
+    await f.tick(60000);
+    await f.app.diagnostics.flush();
+    assert.equal(f.starts.length, 1);
+    assert.equal(f.captureRunning(), false);
+    assert.ok(!f.diagnosticEntries.some(entry => entry.event === 'retry_scheduled'));
+});
+
+test('opening settings during an automatic handshake prevents late readiness from reopening capture', async () => {
+    const f = fixture(); await f.startSession();
+    f.captureErrors[0].onmessage('device disconnected');
+    await nextTurn();
+    await f.tick(3000);
+    assert.equal(f.starts.length, 2);
+    assert.equal(f.captures.length, 1);
+    f.app._showView('settings');
+    f.event(1, { type: 'status', state: 'ready' });
+    await nextTurn();
+    await f.tick(60000);
+    assert.equal(f.starts.length, 2);
+    assert.equal(f.captures.length, 1);
+    assert.equal(f.captureRunning(), false);
+    assert.equal(f.app.isRunning, false);
+});
+
+test('the start/stop keyboard shortcut cancels a pending restart without starting or ending the subtitle session', async () => {
+    const f = fixture(); await f.startSession();
+    f.app._bindKeyboardShortcuts();
+    const sessionStart = f.app.sessionStartTime;
+    f.captureErrors[0].onmessage('device disconnected');
+    await nextTurn();
+    assert.equal(f.element('btn-start-label').textContent, '取消恢复');
+    assert.equal(f.element('btn-start').disabled, false);
+    f.document.handlers.keydown({ key: 'Enter', ctrlKey: true, target: { tagName: 'BODY' }, preventDefault() {} });
+    await f.tick(60000);
+    assert.equal(f.starts.length, 1);
+    assert.equal(f.app.sessionStartTime, sessionStart);
+    assert.equal(f.element('btn-start-label').textContent, '开始');
+    assert.equal(f.captureRunning(), false);
+});
+
+test('a failed automatic startup exhausts the retry budget and a later manual start gets a fresh attempt', async () => {
+    const f = fixture(); await f.startSession();
+    f.setNativeStart(async () => { throw new Error('capture device unavailable'); });
+    f.captureErrors[0].onmessage('device disconnected');
+    await nextTurn();
+    await f.tick(3000);
+    assert.equal(f.starts.length, 2);
+    f.event(1, { type: 'status', state: 'ready' });
+    await nextTurn();
+    await f.tick(60000);
+    assert.equal(f.starts.length, 2, 'an unsuccessful recovery must not loop');
+    assert.equal(f.app.isRunning, false);
+    assert.equal(f.captureRunning(), false);
+
+    f.setNativeStart(async () => {});
+    await f.startSession();
+    f.captureErrors.at(-1).onmessage('device disconnected');
+    await nextTurn();
+    await f.tick(3000);
+    assert.equal(f.starts.length, 4);
+    f.event(3, { type: 'status', state: 'ready' });
+    await nextTurn();
+    assert.equal(f.captureRunning(), true);
+    await f.app.pause();
+});
+
+test('a second outage can recover after the restarted session has been healthy for a minute', async () => {
+    const f = fixture(); await f.startSession();
+    f.captureErrors[0].onmessage('device disconnected');
+    await nextTurn();
+    await f.tick(3000);
+    f.event(1, { type: 'status', state: 'ready' });
+    await nextTurn();
+    await f.tick(60000);
+    f.captureErrors[1].onmessage('device disconnected');
+    await nextTurn();
+    await f.tick(3000);
+    assert.equal(f.starts.length, 3);
+    f.event(2, { type: 'status', state: 'ready' });
+    await nextTurn();
+    assert.equal(f.captureRunning(), true);
+    await f.app.pause();
+});
+
+test('capture permission denial leaves recovery to the user', async () => {
+    const f = fixture(); await f.startSession();
+    f.captureErrors[0].onmessage('microphone permission denied');
+    await nextTurn();
+    await f.tick(60000);
+    assert.equal(f.starts.length, 1);
+    assert.equal(f.captureRunning(), false);
+    assert.equal(f.statuses.at(-1), 'error');
+});
+
+test('an unclassified Qwen duplex failure restarts both directions once, even if ready connections immediately fail again', async () => {
+    const f = fixture({ diagnostics: true });
+    Object.assign(f.settings, {
+        translation_mode: 'qwen', qwen_api_key: 'test-key', qwen_workspace_id: 'workspace-test',
+        qwen_region: 'cn-beijing', qwen_duplex_enabled: true, qwen_manage_system_devices: false,
+        qwen_my_language: 'zh', qwen_peer_language: 'en', qwen_output_device: 'Virtual Cable',
+    });
+    f.app.isRunning = false;
+    await f.app.start();
+    assert.equal(f.qwenClients.length, 2);
+    const firstCall = f.app.qwenCall;
+    f.qwenClients[0].onError('session_failed', 'unexpected response');
+    await nextTurn();
+    await f.tick(3000);
+    assert.equal(f.qwenClients.length, 4);
+    assert.notEqual(f.app.qwenCall, firstCall);
+    assert.equal(f.app.qwenCall.state, 'running');
+    f.qwenClients[0].onClosed('late error');
+    assert.equal(f.app.isRunning, true);
+    f.qwenClients[2].onError('session_failed', 'unexpected response');
+    await nextTurn();
+    await f.tick(60000);
+    assert.equal(f.qwenClients.length, 4);
+    assert.equal(f.commands.filter(command => command === 'start_duplex_capture').length, 2);
+    assert.equal(f.app.isRunning, false);
+    await f.app.diagnostics.flush();
+    const failure = f.diagnosticEntries.find(entry => entry.engine === 'qwen' && entry.direction === 'inbound'
+        && entry.event === 'warning');
+    assert.ok(failure, 'the popup should identify which translation direction failed');
+    assert.match(failure.detail, /unexpected response/);
 });
 
 test('local mode supplies both IPC channels for its permission probe and live capture', async () => {

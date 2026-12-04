@@ -1,6 +1,6 @@
 [package]
 name = "my-translator"
-version = "0.10.12"
+version = "0.10.13"
 description = "Personal Real-time Speech Translator"
 authors = ["phucnt"]
 edition = "2021"
@@ -34,6 +34,7 @@ http = "1"
 sha2 = "0.10"
 hex = "0.4"
 rand = "0.8"
+regex = "1"
 tokio = { version = "1", features = ["sync", "rt", "macros", "time"] }
 rubato = "0.16"
 # Local offline TTS: Piper (VITS) via sherpa-onnx (static-linked, no dylib bundling).

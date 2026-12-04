@@ -1,5 +1,8 @@
 //! Explicit diagnostic events only: no console redirection or raw provider payloads.
+mod detail;
+
 use crate::diagnostic_log::DiagnosticLog;
+use crate::settings::{Settings, SettingsState};
 use chrono::{Days, Local};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -23,6 +26,7 @@ pub struct DiagnosticEntry {
     state: Option<String>,
     reason: Option<String>,
     mode: Option<String>,
+    detail: Option<String>,
     attempt: Option<u8>,
     generation: Option<u64>,
 }
@@ -34,7 +38,10 @@ fn allowed<'a>(value: Option<&str>, choices: &'a [&'a str]) -> Option<&'a str> {
         .find(|choice| Some(*choice) == value)
 }
 
-fn format_entry(entry: &DiagnosticEntry) -> Result<(&'static str, &'static str, String), String> {
+fn format_entry(
+    entry: &DiagnosticEntry,
+    settings: Option<&Settings>,
+) -> Result<(&'static str, &'static str, String), String> {
     let event = allowed(
         Some(&entry.event),
         &[
@@ -85,6 +92,7 @@ fn format_entry(entry: &DiagnosticEntry) -> Result<(&'static str, &'static str, 
             allowed(
                 entry.state.as_deref(),
                 &[
+                    "recovering",
                     "connecting",
                     "connected",
                     "disconnected",
@@ -133,6 +141,15 @@ fn format_entry(entry: &DiagnosticEntry) -> Result<(&'static str, &'static str, 
     {
         message.push_str(&format!(" generation={generation}"));
     }
+    if matches!(event, "warning" | "retry_scheduled") {
+        if let (Some(raw), Some(settings)) = (&entry.detail, settings) {
+            let detail = detail::redact(raw, settings);
+            if !detail.is_empty() {
+                // Quote the field so text can never masquerade as another metadata field.
+                message.push_str(&format!(" detail={}", serde_json::Value::String(detail)));
+            }
+        }
+    }
     Ok((level, component, message))
 }
 
@@ -142,9 +159,16 @@ fn earliest_date() -> String {
         .to_string()
 }
 
-fn write_entry(entry: DiagnosticEntry) -> Result<(), String> {
+fn write_entry(entry: DiagnosticEntry, state: Option<&SettingsState>) -> Result<(), String> {
     let log = LOG.get().ok_or("诊断日志目录尚未初始化")?;
-    let (level, component, message) = format_entry(&entry)?;
+    let (level, component, message) = {
+        // If settings are unavailable, keep the metadata and omit the text.
+        // Release the settings lock before the writer performs filesystem I/O.
+        let settings = state
+            .filter(|_| entry.detail.is_some())
+            .and_then(|s| s.0.lock().ok());
+        format_entry(&entry, settings.as_deref())?
+    };
     let now = Local::now();
     let earliest = (now.date_naive() - Days::new(6))
         .format("%Y-%m-%d")
@@ -179,24 +203,30 @@ pub fn init(directory: PathBuf) -> Result<(), String> {
                 let _ = log.writer.cleanup(&earliest_date());
             }
         });
-    write_entry(DiagnosticEntry {
-        event: "app_started".into(),
-        engine: Some("app".into()),
-        ..Default::default()
-    })
+    write_entry(
+        DiagnosticEntry {
+            event: "app_started".into(),
+            engine: Some("app".into()),
+            ..Default::default()
+        },
+        None,
+    )
 }
 
 pub fn record_native_event(engine: &str, event: &str, reason: Option<&str>) {
-    let _ = write_entry(DiagnosticEntry {
-        event: event.into(),
-        engine: Some(engine.into()),
-        reason: reason.map(str::to_owned),
-        ..Default::default()
-    });
+    let _ = write_entry(
+        DiagnosticEntry {
+            event: event.into(),
+            engine: Some(engine.into()),
+            reason: reason.map(str::to_owned),
+            ..Default::default()
+        },
+        None,
+    );
 }
 
 pub fn record_native_failure(engine: &str, message: &str) {
-    // Only the category is retained; raw messages can contain provider inputs.
+    // The UI logs the redacted error popup separately, including its direction when known.
     let text = message.to_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
     let reason = if has(&["401", "403", "invalidapikey", "unauthorized", "鉴权"]) {
@@ -222,8 +252,11 @@ pub fn record_native_failure(engine: &str, message: &str) {
 }
 
 #[tauri::command]
-pub fn write_diagnostic_event(entry: DiagnosticEntry) -> Result<(), String> {
-    write_entry(entry)
+pub fn write_diagnostic_event(
+    entry: DiagnosticEntry,
+    state: tauri::State<'_, SettingsState>,
+) -> Result<(), String> {
+    write_entry(entry, Some(&state))
 }
 
 #[derive(Serialize)]
@@ -279,7 +312,7 @@ mod tests {
             attempt: Some(255),
             ..Default::default()
         };
-        let (level, component, message) = format_entry(&entry).unwrap();
+        let (level, component, message) = format_entry(&entry, None).unwrap();
         assert_eq!((level, component), ("ERROR", "qwen"));
         assert!(message.contains("state=error"));
         for private in ["sk-secret", "transcript", "Users", "attempt="] {
@@ -288,11 +321,34 @@ mod tests {
     }
 
     #[test]
-    fn arbitrary_event_names_cannot_be_written() {
-        assert!(format_entry(&DiagnosticEntry {
-            event: "user speech".into(),
+    fn popup_details_are_redacted_and_quoted_at_the_native_boundary() {
+        let settings = Settings {
+            soniox_api_key: "an arbitrary private credential".into(),
             ..Default::default()
-        })
+        };
+        let mut entry = DiagnosticEntry {
+            event: "warning".into(),
+            detail: Some("E101 an arbitrary private credential\r\n[ERROR] forged".into()),
+            ..Default::default()
+        };
+        let (_, _, line) = format_entry(&entry, Some(&settings)).unwrap();
+        assert!(line.ends_with(r#" detail="E101 [redacted]""#));
+        entry.event = "app_started".into();
+        assert!(!format_entry(&entry, Some(&settings))
+            .unwrap()
+            .2
+            .contains("detail="));
+    }
+
+    #[test]
+    fn arbitrary_event_names_cannot_be_written() {
+        assert!(format_entry(
+            &DiagnosticEntry {
+                event: "user speech".into(),
+                ..Default::default()
+            },
+            None
+        )
         .is_err());
     }
 }

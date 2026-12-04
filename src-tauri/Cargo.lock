@@ -2402,7 +2402,7 @@ dependencies = [
 
 [[package]]
 name = "my-translator"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "base64 0.22.1",
  "bzip2",
@@ -2413,6 +2413,7 @@ dependencies = [
  "hex",
  "http",
  "rand 0.8.5",
+ "regex",
  "reqwest 0.12.28",
  "rubato",
  "screencapturekit",

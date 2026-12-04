@@ -19,7 +19,7 @@ function fixture(options = {}) {
     return { logger, calls };
 }
 
-test('diagnostic errors become fixed categories without retaining source messages', () => {
+test('diagnostic errors keep their searchable categories', () => {
     for (const [message, expected] of [
         ['401 authentication failed', 'auth'], ['InvalidApiKey sk-private', 'auth'],
         ['API 密钥无效，请在设置中检查', 'auth'], ['insufficient_quota', 'quota'], ['账户余额不足', 'quota'],
@@ -74,6 +74,36 @@ test('notice extracts retry count and a fixed reason without sending secrets, su
     assert.ok(!JSON.stringify(f.calls).includes('sk-secret'));
     assert.ok(!JSON.stringify(f.calls).includes('/private/voice.wav'));
     assert.ok(!JSON.stringify(f.calls).includes('私人字幕'));
+});
+
+test('popup details preserve the reported fault and redact credentials before enqueueing', async () => {
+    const f = fixture({ getSettings: () => ({
+        qwen_api_key: 'private short key', tiktok_session_id: 'session123',
+    }) });
+    for (const text of [
+        '对方字幕：Qwen 响应未完成（incomplete）',
+        '对方字幕：音频采集失败：system 音频设备错误：Device unavailable',
+    ]) {
+        await f.logger.notice(text, { direction: 'inbound', includeDetail: true });
+        assert.equal(f.calls.at(-1).entry.detail, text);
+        assert.equal(f.calls.at(-1).entry.direction, 'inbound');
+    }
+    await f.logger.notice('E101: private short key session123', { includeDetail: true });
+    assert.equal(f.calls.at(-1).entry.detail, 'E101: [redacted] [redacted]');
+    await f.logger.notice('401 invalid API key: abc (code 401)', { includeDetail: true });
+    assert.equal(f.calls.at(-1).entry.detail, '401 invalid API key:[redacted] (code 401)');
+    await f.logger.notice('Cannot open /private/Meeting.wav (os error 13)', { includeDetail: true });
+    assert.ok(f.calls.at(-1).entry.detail.endsWith('[redacted] (os error 13)'));
+    await f.logger.notice('bad frame: {"text":"private words"}', { includeDetail: true });
+    assert.equal(f.calls.at(-1).entry.detail, 'bad frame: [redacted]');
+    await f.logger.notice('Qwen error: {"error":{"code":"ServiceUnavailable","message":"private words"}}', { includeDetail: true });
+    assert.equal(f.calls.at(-1).entry.detail, 'Qwen error: [redacted] (code ServiceUnavailable)');
+    await f.logger.notice('Qwen error: {"code":"private-code","message":"private words"}', { includeDetail: true });
+    assert.equal(f.calls.at(-1).entry.detail, 'Qwen error: [redacted]');
+    await f.logger.notice('connection lost\nAuthorization: private', { includeDetail: true });
+    assert.ok(!f.calls.at(-1).entry.detail.includes('private'));
+    await f.logger.notice('x'.repeat(20000), { includeDetail: true });
+    assert.equal(f.calls.at(-1).entry.detail, '错误详情过长，已省略');
 });
 
 test('output backlog warnings stay warnings and malformed retry counters are omitted', async () => {

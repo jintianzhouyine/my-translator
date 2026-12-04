@@ -26,7 +26,9 @@ Qwen duplex mode identifies each side from its separate audio stream. Its captio
 
 Live translation reconnects automatically after temporary network failures or a server closing the session, with up to three retries for consecutive failures. Qwen restores only the affected direction while the other direction keeps working. OpenAI reconnects without restarting audio capture. If a Soniox session rotation fails while its original connection remains usable, the app keeps that connection.
 
-Pause and Stop cancel pending reconnections. Account or configuration errors, exhausted retries, and audio device failures show an error and leave the running state. Existing captions and session records are retained. After reconnection, translation resumes with new audio; audio during the interruption is not replayed. Silence alone does not trigger a caption timeout.
+If capture or session failure pauses the entire translation, the app releases the devices, waits three seconds and tries once to resume the same session. Select **取消恢复** (Cancel recovery) during the wait to stay paused. If it fails again, you can restart manually after checking the error. After 60 seconds of continuous connection, a future interruption can trigger another automatic attempt. Invalid credentials, insufficient balance and denied permissions require attention before restarting.
+
+After you pause or stop manually, translation stays idle until you start it again. Opening Settings, Read or Audio File cancels pending recovery. Browsing session history lets it continue in the background. Your existing captions stay in the session. Translation resumes with new audio. Audio missed during the interruption cannot be recovered. Silence alone does not trigger recovery.
 
 Automated checks cover interleaved speaker updates, late source text, changes to the turn limit and saving each speaker’s style independently. Recognition quality for overlapping speech still needs verification with live meeting audio.
 

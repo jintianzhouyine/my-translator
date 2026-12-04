@@ -24,6 +24,10 @@ Terminology import example: [Excel glossary](examples/qwen-terms.xlsx).
 
 | Document | 中文 | English |
 | --- | --- | --- |
+| v0.10.13 | [中文](releases/v0.10.13.md) | [English](releases/v0.10.13.en.md) |
+| v0.10.12 | [中文](releases/v0.10.12.md) | [English](releases/v0.10.12.en.md) |
+| v0.10.11 | [中文](releases/v0.10.11.md) | [English](releases/v0.10.11.en.md) |
+| v0.10.10 | [中文](releases/v0.10.10.md) | [English](releases/v0.10.10.en.md) |
 | v0.10.9 | [中文](releases/v0.10.9.md) | [English](releases/v0.10.9.en.md) |
 | v0.10.8 | [中文](releases/v0.10.8.md) | [English](releases/v0.10.8.en.md) |
 | v0.10.7 | [中文](releases/v0.10.7.md) | [English](releases/v0.10.7.en.md) |

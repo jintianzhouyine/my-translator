@@ -3,7 +3,7 @@ status: in-progress
 created: 2026-11-17
 priority: medium
 created_at: 2026-11-17T09:37:22.486357Z
-updated_at: 2026-11-17T09:37:22.586730Z
+updated_at: 2026-12-03T10:05:11.260659Z
 transitions:
 - status: in-progress
   at: 2026-11-17T09:37:22.586730Z
@@ -24,6 +24,7 @@ transitions:
 - 传统 start_capture 接受必填 onError 通道，设备采集结束显式通知 UI；权限探测也传入通道。暂停等待未结束的原生启动，再次清理迟到资源。
 - 双向通话译音突发由原先超过 5 秒立即结束整通，改为 30 秒有界缓冲；超量跳过旧译音并提示，字幕和原声继续，真实设备故障仍清理并报错。原生 write_translation_audio 返回 bool 表示发生裁剪。
 - 恢复只处理新音频，不缓存或补播断线期间声音。说明见 [实时字幕](../../docs/live-subtitles.md)。
+- 实时翻译因采集或会话故障自动暂停时，等旧会话清理完成，再延迟 3 秒尝试恢复一次，续写当前字幕记录。连续连接满 60 秒后重置次数。手动暂停、停止、进入设置、切到朗读或文件翻译、退出时取消恢复，浏览历史记录时可继续恢复。密钥、余额、权限和明确的配置错误交由用户处理。
 
 ## Plan
 
@@ -38,7 +39,7 @@ transitions:
 - [x] Node 24 执行 `scripts/test.mjs`：330 项全部通过。包含 Soniox 12 项、OpenAI 客户端 17 项、App 生命周期 8 项，以及 Qwen 双向恢复、取消、长句突发/积压等场景。
 - [x] 原生隔离测试 20 项通过：混音 13 项、采集转发 4 项、心跳 3 项。混音仅移除 serde 注解，采集转发原样提取；心跳将 tokio 的 Instant 替换为 std 的 Instant，保留实现和断言。临时验证记录位于 `/tmp/my-translator-rust-check/logic-tests/README.txt`。
 - [x] 8 个变更 Rust 文件 `rustfmt --check`、`git diff --check` 和 `lean-spec validate --strict --check-deps` 通过。
-- [ ] 完整 `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib`：crates.io 持续 0 bytes 超时，离线缓存缺少 chrono，尚未完成；本机 WebSocket 集成测试已编写但因此未执行。
+- [x] 2026-12-03 全套 400 项 JavaScript 测试、85 项 macOS Rust 库测试通过。回归覆盖 Qwen 双向会话报错、采集故障、延迟清理、续写字幕、重试上限、用户取消、切换页面和迟到的连接回调。
 - [ ] Windows 构建及真实会议设备长时间验收；本次未生成安装包，规范保留 in-progress。
 
 ## Notes

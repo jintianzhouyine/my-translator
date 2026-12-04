@@ -6,6 +6,7 @@
 import { settingsManager } from './settings.js';
 import { hasRememberedEngine } from './engine-startup.js';
 import { DiagnosticLogger } from './diagnostics.js';
+import { isTerminalRealtimeError } from './realtime-recovery.js';
 import { TranscriptUI } from './ui.js';
 import { DesktopSubtitles } from './desktop-subtitles.js';
 import { normalizeDesktopSubtitleMaxTurns, readDesktopSubtitleAppearance } from './desktop-subtitle-appearance.js';
@@ -51,6 +52,9 @@ class App {
         this.isRunning = false;
         this.isStarting = false; // Guard against re-entry
         this._startGeneration = 0;
+        this._pendingLiveResume = null;
+        this._resumeUsed = false;
+        this._connectedSince = null;
         this.currentSource = 'system'; // 'system' | 'microphone' | 'both'
         this.translationMode = 'soniox';
         this.transcriptUI = null;
@@ -72,7 +76,7 @@ class App {
     }
 
     async init() {
-        this.diagnostics = new DiagnosticLogger({ invoke, context: () => ({
+        this.diagnostics = new DiagnosticLogger({ invoke, getSettings: () => settingsManager.get(), context: () => ({
             engine: this.translationMode, generation: this._startGeneration, source: this.currentSource,
         }) });
         // Persist the occurrence without serializing arbitrary exception/rejection payloads.
@@ -328,6 +332,7 @@ class App {
 
         // Start/Stop button
         document.getElementById('btn-start').addEventListener('click', async () => {
+            if (this._interruptLiveResume()) return;
             if (this.isStarting && this.translationMode !== 'qwen') return;
             if (this._pausePromise) return;
             try {
@@ -673,7 +678,8 @@ class App {
     }
 
     _bindSettingsForm() {
-        // These are handled in _populateSettingsForm and _saveSettingsFromForm
+        // The failure can occur while this form is already open.
+        document.getElementById('settings-view')?.addEventListener('change', () => this._interruptLiveResume());
     }
 
     // ─── Keyboard Shortcuts ─────────────────────────────────
@@ -689,6 +695,7 @@ class App {
             if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                 if (getActivity() !== 'live') return;
                 e.preventDefault();
+                if (this._interruptLiveResume()) return;
                 if ((this.isStarting && this.translationMode !== 'qwen') || this._pausePromise) return;
                 (async () => {
                     try {
@@ -786,7 +793,10 @@ class App {
     // ─── Views ──────────────────────────────────────────────
 
     _showView(view) {
-        if (view === 'settings') this.audioFileUI?.onLeave();
+        if (view === 'settings') {
+            this._interruptLiveResume();
+            this.audioFileUI?.onLeave();
+        }
         if (view !== 'settings') this.qwenSettingsUI?.glossaryImporter?.reset();
         document.getElementById('overlay-view').classList.toggle('active', view === 'overlay');
         document.getElementById('settings-view').classList.toggle('active', view === 'settings');
@@ -1005,6 +1015,7 @@ class App {
     }
 
     async _saveSettingsFromForm() {
+        this._interruptLiveResume();
         const settings = {
             soniox_api_key: document.getElementById('input-api-key').value.trim(),
             openai_api_key: document.getElementById('input-openai-key')?.value.trim() || '',
@@ -1709,6 +1720,7 @@ class App {
     /** Side effects when the activity switcher changes space. Panel visibility
      *  itself is owned by ui-shell; this handles pause/drain/render concerns. */
     _onActivityChanged({ activity, previous }) {
+        if (activity === 'read' || activity === 'audio-file') this._interruptLiveResume();
         if (previous === 'audio-file') this.audioFileUI?.onLeave();
         if (activity === 'audio-file' && (this.isRunning || this.isStarting)) {
             void this.pause().catch(error => this._showToast(String(error), 'error'));
@@ -1725,6 +1737,7 @@ class App {
         });
         const begin = async callback => {
             if (this._isStartingAudioFile) return;
+            this._cancelLiveResume();
             this._isStartingAudioFile = true;
             const generation = this._audioFileStartGeneration = (this._audioFileStartGeneration || 0) + 1;
             try {
@@ -1741,6 +1754,7 @@ class App {
         this.audioFileUI = new AudioFileUI({
             document, getSettings: () => settingsManager.get(),
             onBeforePlayback: async () => {
+                this._cancelLiveResume();
                 if (this.isRunning || this.isStarting || this._pausePromise) await this.pause();
                 this._stopRead();
             },
@@ -1786,7 +1800,7 @@ class App {
         // Live synth cannot fire onAudioChunk into the Live context after the switch.
         // Panel visibility is owned by ui-shell; here we only hide the Live-only
         // toolbar controls (shared toolbar until the phase-2 consolidation).
-        if (this.isRunning) await this.pause();
+        if (this.isRunning || this._pausePromise) await this.pause();
         try { this._getActiveTTS().disconnect(); } catch { /* provider may be idle */ }
 
         this._readMode = 'read'; // legacy alias for getActivity()==='read' checks
@@ -2011,6 +2025,7 @@ class App {
             this._showToast('Qwen 的双方音频设备在「设置 → 翻译」中分别配置。', 'success');
             return;
         }
+        this._interruptLiveResume();
         const wasRunning = this.isRunning;
         const labels = { system: '系统声音', microphone: '麦克风', both: '系统声音与麦克风' };
         const label = labels[source] || source;
@@ -2064,6 +2079,7 @@ class App {
                 ? currentMode : 'soniox';
         }
 
+        this._cancelLiveResume();
         this._setEnginePillLocked(true);
         const switching = settingsManager.save({ translation_mode: nextMode, engine_selection_completed: true })
             .then(() => {
@@ -2401,7 +2417,9 @@ class App {
 
     // ─── Start/Stop ────────────────────────────────────────
 
-    async start() {
+    async start({ automatic = false } = {}) {
+        if (this._closing) return;
+        if (!automatic) this._cancelLiveResume();
         if (this.audioFileTranslation?.busy || this._isStartingAudioFile) {
             this._showToast('音频文件正在处理中，请完成或取消后再开始实时翻译。', 'error');
             return;
@@ -2409,7 +2427,9 @@ class App {
         this.audioFileUI?.onLeave();
         if (this._engineSwitchPromise && await this._engineSwitchPromise === false) return;
         if (this._pausePromise) await this._pausePromise;
-        if (this.isRunning) return;
+        if (this.isRunning || this._closing) return;
+        if (!automatic) this._resumeUsed = false;
+        this._connectedSince = null;
         const startGeneration = ++this._startGeneration;
         const settings = settingsManager.get();
         this.translationMode = settings.translation_mode || 'soniox';
@@ -2464,6 +2484,7 @@ class App {
         this.isRunning = true;
         this.transcriptUI.audioSource = this.currentSource;
         void this.diagnostics?.record('live_started', {
+            reason: automatic ? 'auto_failure' : 'requested',
             mode: this.translationMode === 'qwen' && settings.qwen_duplex_enabled !== false ? 'duplex' : 'caption',
         });
         this._updateStartButton();
@@ -2503,7 +2524,7 @@ class App {
         if (!this.transcriptUI.hasContent()) this.transcriptUI.showListening();
 
         if (this.translationMode === 'local') {
-            await this._startLocalMode(settings);
+            await this._startLocalMode(settings, startGeneration);
         } else if (this.translationMode === 'openai') {
             await this._startOpenAiMode(settings, startGeneration);
         } else if (this.translationMode === 'qwen') {
@@ -2521,28 +2542,88 @@ class App {
         }
     }
 
-    _failLiveSession(message, showToast = true) {
+    // Engine-specific connection retries run first. A full restart also reopens
+    // the audio devices and appends to the same subtitle session.
+    async _failLiveSession(message, showToast = true, details) {
         if (!this.isRunning) return;
-        void this.diagnostics?.notice(message);
+        if (showToast) this._showToast(message, 'error', details);
         void this.diagnostics?.record('live_failed', { reason: 'auto_failure' });
-        if (showToast) this._showToast(message, 'error');
+
+        const stable = this._connectedSince != null && Date.now() - this._connectedSince >= 60000;
+        const canResume = this._canResumeLiveHere() && (!this._resumeUsed || stable) && !isTerminalRealtimeError(message);
+        const recovery = canResume ? { engine: this.translationMode, source: this.currentSource, timer: null } : null;
+        this._pendingLiveResume = recovery;
         const pausing = this.pause('auto_failure');
         const generation = this._startGeneration;
-        const showFailure = () => {
-            if (!this.isRunning && generation === this._startGeneration) this._updateStatus('error');
-        };
-        void pausing.then(showFailure).catch(error => {
+        try {
+            await pausing;
+        } catch (error) {
             console.error('[App] Failed to clean up translation:', error);
-            showFailure();
-        });
+            if (this._pendingLiveResume === recovery) this._cancelLiveResume();
+            if (!this.isRunning && this._startGeneration === generation) this._updateStatus('error');
+            return;
+        }
+        if (this.isRunning || this._closing || generation !== this._startGeneration) return;
+        if (!recovery) {
+            this._updateStatus('error');
+            return;
+        }
+        if (this._pendingLiveResume !== recovery) return;
+        this._updateStatus('recovering');
+        void this.diagnostics?.record('retry_scheduled', { reason: 'auto_failure', attempt: 1 });
+        recovery.timer = setTimeout(async () => {
+            if (this._pendingLiveResume !== recovery) return;
+            if (!this._canResumeLiveHere() || this.isRunning || this._engineSwitchPromise
+                || this._startGeneration !== generation || this.currentSource !== recovery.source
+                || (settingsManager.get().translation_mode || 'soniox') !== recovery.engine) {
+                this._cancelLiveResume();
+                return;
+            }
+            this._resumeUsed = true;
+            try {
+                await this.start({ automatic: true });
+            } catch (error) {
+                if (this._startGeneration === generation + 1 && this.isRunning) {
+                    await this._failLiveSession(`自动恢复失败：${error.message || error}`);
+                }
+            } finally {
+                if (this._pendingLiveResume === recovery) {
+                    this._pendingLiveResume = null;
+                    this._updateStartButton();
+                }
+            }
+        }, 3000);
     }
 
-    async _startLiveCapture(channel, generation = this._startGeneration) {
+    _canResumeLiveHere() {
+        const activity = getActivity();
+        return !this._closing && !this._isStartingAudioFile && !this.audioFileTranslation?.busy
+            && (activity === 'live' || activity === 'library') && !document.querySelector('#settings-view.active');
+    }
+
+    _interruptLiveResume() {
+        if (!this._cancelLiveResume()) return false;
+        // The timer may already have fired. Stop a pending connection/device
+        // acquisition through the same generation-aware cleanup as manual Pause.
+        if (this.isRunning) void this.pause().catch(error => this._showToast(String(error), 'error'));
+        return true;
+    }
+
+    _cancelLiveResume() {
+        if (!this._pendingLiveResume) return false;
+        clearTimeout(this._pendingLiveResume.timer);
+        this._pendingLiveResume = null;
+        this._updateStartButton();
+        if (!this.isRunning) this._updateStatus('disconnected');
+        return true;
+    }
+
+    async _startLiveCapture(channel, generation = this._startGeneration, probe = false) {
         const active = () => this.isRunning && generation === this._startGeneration;
         if (!active()) return;
         const onError = new Channel();
         onError.onmessage = message => {
-            if (active()) this._failLiveSession(`音频采集已停止：${message}`);
+            if (!probe && active()) this._failLiveSession(`音频采集已停止：${message}`);
         };
         const starting = Promise.resolve().then(() => {
             if (active()) return invoke('start_capture', { source: this.currentSource, channel, onError });
@@ -2615,8 +2696,7 @@ class App {
             }, this.openAiOutputQueue);
         } catch (err) {
             if (!active()) return;
-            this._showToast(`OpenAI 连接失败：${err}`, 'error');
-            await this.pause('auto_failure');
+            await this._failLiveSession(`OpenAI 连接失败：${err}`);
             return;
         }
         if (!active()) return;
@@ -2641,8 +2721,7 @@ class App {
         } catch (err) {
             if (!active()) return;
             console.error('Failed to start audio capture:', err);
-            this._showToast(`音频错误：${err}`, 'error');
-            await this.pause('auto_failure');
+            await this._failLiveSession(`音频错误：${err}`);
         }
     }
 
@@ -2672,8 +2751,7 @@ class App {
             },
             onError: (direction, message) => {
                 const label = direction === 'outbound' ? '我的译音' : '对方字幕';
-                void this.diagnostics?.notice(message, { direction });
-                if (this.qwenCall === call) this._failLiveSession(`${label}：${message}`);
+                if (this.qwenCall === call) this._failLiveSession(`${label}：${message}`, true, { direction });
             },
         });
         this.qwenCall = call;
@@ -2681,9 +2759,7 @@ class App {
             await call.start({ ...settings, ...this.qwenAudioControls?.settings() });
         } catch (error) {
             if (startGeneration !== this._startGeneration) return;
-            this._showToast(`Qwen 启动失败：${error.message || error}`, 'error');
-            await this.pause('auto_failure');
-            this._updateStatus('error');
+            await this._failLiveSession(`Qwen 启动失败：${error.message || error}`);
         }
     }
 
@@ -2726,38 +2802,32 @@ class App {
         } catch (err) {
             if (!this.isRunning || startGeneration !== this._startGeneration) return;
             console.error('Failed to start audio capture:', err);
-            this._showToast(`音频错误：${err}`, 'error');
-            await this.pause('auto_failure');
+            await this._failLiveSession(`音频错误：${err}`);
         }
     }
 
-    async _startLocalMode(settings) {
+    async _startLocalMode(settings, startGeneration = this._startGeneration) {
+        const active = () => this.isRunning && startGeneration === this._startGeneration;
         console.log('[App] Starting Local mode (MLX models)...');
         this.transcriptUI.provider = 'soniox';
         this._updateStatus('connecting');
 
         // Step 0: Check audio permission FIRST (before loading models)
         try {
-            await invoke('start_capture', {
-                source: this.currentSource,
-                channel: new window.__TAURI__.core.Channel(), // dummy channel for permission check
-                onError: new Channel(), // required IPC channel; this probe stops capture immediately
-            });
+            await this._startLiveCapture(new Channel(), startGeneration, true);
+            if (!active()) return;
             await invoke('stop_capture');
         } catch (err) {
+            if (!active()) return;
             console.error('[App] Audio permission check failed:', err);
-            this._showToast(`请授予音频采集权限：${err}`, 'error');
-            this.isRunning = false;
-            this._updateStartButton();
-            this._updateStatus('error');
-            this.transcriptUI.clear();
-            this.transcriptUI.showPlaceholder();
+            await this._failLiveSession(`请授予音频采集权限：${err}`);
             return;
         }
 
         // Step 1: Check if MLX setup is complete
         try {
             const checkResult = await invoke('check_mlx_setup');
+            if (!active()) return;
             const status = JSON.parse(checkResult);
             if (!status.ready) {
                 this._showToast('正在配置 MLX 模型（仅首次需要，约 5 GB）…', 'success');
@@ -2768,16 +2838,18 @@ class App {
             console.warn('[App] MLX check failed (proceeding anyway):', err);
         }
 
+        if (!active()) return;
         console.log('[App] MLX check passed, starting pipeline...');
 
         // Step 1: Start pipeline FIRST (independent of audio)
         try {
             this._showToast('正在启动本地翻译…', 'success');
 
-            this.localPipelineChannel = new window.__TAURI__.core.Channel();
+            const channel = this.localPipelineChannel = new window.__TAURI__.core.Channel();
             this.localPipelineReady = false;
 
-            this.localPipelineChannel.onmessage = (msg) => {
+            channel.onmessage = (msg) => {
+                if (this.localPipelineChannel !== channel) return;
                 let data;
                 try {
                     data = (typeof msg === 'string') ? JSON.parse(msg) : msg;
@@ -2786,7 +2858,8 @@ class App {
                     return;
                 }
                 try {
-                    this._handleLocalPipelineResult(data);
+                    // Let final text reach the current chunk while the pipeline stops.
+                    if (active() || data.type === 'result') this._handleLocalPipelineResult(data);
                 } catch (e) {
                     console.error('[Local] Handler error for type:', data?.type, e);
                 }
@@ -2798,16 +2871,19 @@ class App {
             };
             const sourceLang = sourceLangMap[settings.source_language] || 'Japanese';
 
-            await invoke('start_local_pipeline', {
+            const starting = this._localPipelineStart = invoke('start_local_pipeline', {
                 sourceLang: sourceLang,
                 targetLang: settings.target_language || 'vi',
                 channel: this.localPipelineChannel,
             });
+            try { await starting; }
+            finally { if (this._localPipelineStart === starting) this._localPipelineStart = null; }
+            if (!active()) return;
             console.log('[App] Local pipeline spawned');
         } catch (err) {
+            if (!active()) return;
             console.error('Failed to start pipeline:', err);
-            this._showToast(`本地翻译错误：${err}`, 'error');
-            await this.pause('auto_failure');
+            await this._failLiveSession(`本地翻译错误：${err}`);
             return;
         }
 
@@ -2817,6 +2893,7 @@ class App {
             let audioChunkCount = 0;
 
             audioChannel.onmessage = async (pcmData) => {
+                if (!active()) return;
                 audioChunkCount++;
                 if (audioChunkCount <= 3 || audioChunkCount % 50 === 0) {
                     console.log(`[Local] Audio batch #${audioChunkCount}, size:`, pcmData?.length || 0);
@@ -2828,9 +2905,10 @@ class App {
                 }
             };
 
-            await this._startLiveCapture(audioChannel);
+            await this._startLiveCapture(audioChannel, startGeneration);
             console.log('[App] Audio capture started');
         } catch (err) {
+            if (!active()) return;
             console.error('Audio capture failed:', err);
             this._failLiveSession(`音频错误：${err}`);
         }
@@ -2997,6 +3075,9 @@ class App {
     // file open. The next Start appends a new chunk to the same file. Finalizing
     // into a new file is stopSession()'s job.
     pause(reason = 'requested') {
+        if (reason !== 'auto_failure' && this._cancelLiveResume() && !this.isRunning) {
+            return this._pausePromise || Promise.resolve();
+        }
         if (this._pausePromise) return this._pausePromise;
         if (this.isRunning || this.isStarting) {
             void this.diagnostics?.record('live_paused', { reason });
@@ -3035,12 +3116,14 @@ class App {
         }
 
         if (this.translationMode === 'local') {
-            // Stop local pipeline
+            // The worker may be spawning while an automatic restart is cancelled.
             try {
+                await this._localPipelineStart?.catch(() => {});
                 await invoke('stop_local_pipeline');
             } catch (err) {
                 console.error('Failed to stop local pipeline:', err);
             }
+            this.localPipelineChannel = null;
             this.localPipelineReady = false;
             this.transcriptUI.removeStatusMessage();
             this._updateStatus('disconnected');
@@ -3095,6 +3178,7 @@ class App {
     // fresh session so the next Start writes a new file pair. Keeps the
     // transcript on screen. Never wipes in-memory data on a failed save.
     async stopSession() {
+        this._cancelLiveResume();
         if (this._pausePromise) await this._pausePromise;
         else if (this.isRunning) await this.pause();
         else this.transcriptUI.clearProvisional({ resetPending: true });
@@ -3171,11 +3255,18 @@ class App {
         const iconStop = document.getElementById('icon-stop');
 
         btn.classList.toggle('recording', this.isRunning);
-        btn.disabled = !!this._isPausing || !!this._engineSwitchPromise;
-        iconPlay.style.display = this.isRunning ? 'none' : 'block';
-        iconStop.style.display = this.isRunning ? 'block' : 'none';
+        btn.disabled = (!!this._isPausing && !this._pendingLiveResume) || !!this._engineSwitchPromise;
+        const canStop = this.isRunning || !!this._pendingLiveResume;
+        iconPlay.style.display = canStop ? 'none' : 'block';
+        iconStop.style.display = canStop ? 'block' : 'none';
         const label = document.getElementById('btn-start-label');
-        if (label) label.textContent = this._isPausing ? '正在结束…' : this.isRunning ? '停止' : '开始';
+        if (label) {
+            let action = this.isRunning ? '停止' : '开始';
+            if (this._isPausing) action = '正在结束…';
+            if (this._pendingLiveResume) action = '取消恢复';
+            label.textContent = action;
+            btn.title = `${action}（Ctrl / ⌘ + Enter）`;
+        }
 
         // Pause is only actionable while running. (Don't also gate on isStarting:
         // start() calls this while isStarting is still true, and the click handler
@@ -3227,6 +3318,11 @@ class App {
     // ─── Status ────────────────────────────────────────────
 
     _updateStatus(status) {
+        if (status === 'connected' && this._diagnosticStatus !== 'connected') this._connectedSince = Date.now();
+        if (status === 'connecting') {
+            if (this._connectedSince != null && Date.now() - this._connectedSince >= 60000) this._resumeUsed = false;
+            this._connectedSince = null;
+        }
         if (this._diagnosticStatus !== status) {
             this._diagnosticStatus = status;
             void this.diagnostics?.record('state_changed', { state: status });
@@ -3237,6 +3333,10 @@ class App {
         dot.className = 'status-dot';
 
         switch (status) {
+            case 'recovering':
+                dot.classList.add('connecting');
+                text.textContent = '已暂停，3 秒后自动恢复';
+                break;
             case 'connecting':
                 dot.classList.add('connecting');
                 text.textContent = '连接中…';
@@ -3803,8 +3903,8 @@ class App {
         }
     }
 
-    _showToast(message, type = 'success') {
-        if (type === 'error') void this.diagnostics?.notice(message);
+    _showToast(message, type = 'success', diagnosticDetails) {
+        if (type === 'error') void this.diagnostics?.notice(message, { ...diagnosticDetails, includeDetail: true });
         if (this._activeToast?.type === 'error') {
             // Keep the error readable for its full lifetime. Coalesce later
             // notices, preserving a pending error over a routine status update.

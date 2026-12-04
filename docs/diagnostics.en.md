@@ -15,6 +15,8 @@ Each daily file is capped at 5 MiB. A single limit notice is appended when the c
 
 Events include application version, operating system, translation start/pause, engine, connection state, retry attempt and predefined error category. `live_paused reason=requested` identifies an intentional pause or activity switch; `reason=auto_failure` identifies an automatic failure stop. `retry_scheduled` records a reconnect attempt. Common categories include `timeout`, `network`, `capture`, `output` and `backpressure`.
 
-Logs do not contain API keys, full settings, transcripts, recordings, audio, file paths or raw provider error messages. Errors are reduced to predefined categories; an unfamiliar error may appear as `unknown`. A logging failure does not interrupt translation.
+After a failure pauses translation, look for `retry_scheduled` and `live_started` with `reason=auto_failure`. These show when the app scheduled recovery and when the attempt began. Look for `state=connected` to confirm the connection came back.
+
+For error notifications, the `detail` field includes a redacted copy of the message. When the category is `unknown`, check the message at the same timestamp for a description or provider error code. The app masks credentials and file paths and omits request bodies echoed by a provider. A logging failure does not interrupt translation.
 
 When reporting an interruption, note its approximate time and share the relevant daily `.log` file. Include the previous day if the issue crossed midnight. Settings files and recordings are not needed.
