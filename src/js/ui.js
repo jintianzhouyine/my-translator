@@ -2,7 +2,7 @@
  * Transcript UI — continuous paragraph flow display with speaker diarization
  * 
  * Design: Paragraph pairs or side-by-side source/translation panels.
- * - Translated text: white (primary color)
+ * - Translated text: primary color with an optional user override
  * - Original text: smaller secondary text above its translation when enabled
  * - Provisional text (being recognized): dimmed
  * - Speaker labels: shown when speaker changes (e.g. "Speaker 1:")
@@ -70,6 +70,7 @@ export class TranscriptUI {
         if (fontColor !== undefined) {
             this.fontColor = fontColor;
             this.container.style.setProperty('--transcript-font-color', fontColor);
+            this.container.classList.toggle('dark', fontColor !== '#202740');
         }
         if (showOriginal !== undefined) this.showOriginal = showOriginal !== false;
         if (viewMode !== undefined) this.viewMode = viewMode;
@@ -222,31 +223,13 @@ export class TranscriptUI {
      * Show placeholder state
      */
     showPlaceholder() {
-        this.container.innerHTML = `
-      <div class="transcript-placeholder">
-        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.4">
-          <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
-          <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-          <line x1="12" y1="19" x2="12" y2="23"/>
-          <line x1="8" y1="23" x2="16" y2="23"/>
-        </svg>
-        <p>点击 ▶ 开始翻译</p>
-        <p class="shortcut-hint">⌘ Enter</p>
-      </div>
-    `;
-        this.segments = [];
-        this._desktopSegments = [];
-        this._nextOriginalIndex = 0;
+        // The idle illustration lives outside the buffer and stays bound when cleared.
         this.sessionLog = [];
-        this.provisionalText = '';
-        this.provisionalSpeaker = null;
-        this.provisionalLanguage = null;
-        this.sourceProvisionalText = '';
-        this.currentSpeaker = null;
-        this.currentLanguage = null;
-        this.lastConfidence = null;
-        this.contentEl = null;
-        this._notifyChange();
+        this.clear();
+    }
+
+    stopListening() {
+        this._removeListening();
     }
 
     /**
@@ -255,9 +238,6 @@ export class TranscriptUI {
     showListening() {
         // Remove existing indicators first (prevent duplicates)
         this.container.querySelectorAll('.listening-indicator').forEach(el => el.remove());
-
-        const placeholder = this.container.querySelector('.transcript-placeholder');
-        if (placeholder) placeholder.remove();
 
         this._ensureContent();
 
@@ -281,7 +261,6 @@ export class TranscriptUI {
         if (!statusEl) {
             statusEl = document.createElement('div');
             statusEl.className = 'pipeline-status';
-            statusEl.style.cssText = 'text-align:center; padding:8px; color:rgba(255,255,255,0.5); font-size:13px;';
             this.contentEl.appendChild(statusEl);
         }
         statusEl.textContent = message;
@@ -446,7 +425,8 @@ export class TranscriptUI {
         this._ensureContent();
         this._trimSegments();
 
-        if (this.viewMode === 'dual' && this.showOriginal) {
+        const empty = !this.segments.length && !this.provisionalText && !this.sourceProvisionalText;
+        if (!empty && this.viewMode === 'dual' && this.showOriginal) {
             this._renderDual();
         } else {
             this._renderSingle();

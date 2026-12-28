@@ -11,7 +11,7 @@ use commands::local_pipeline::LocalPipelineState;
 use commands::local_tts::LocalTtsState;
 use commands::openai_realtime::OpenAiState;
 use commands::qwen_realtime::QwenState;
-use settings::{Settings, SettingsState};
+use settings::SettingsState;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::Manager;
@@ -82,9 +82,6 @@ fn restore_audio_on_exit(app: &tauri::AppHandle) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Load settings from disk (or defaults)
-    let initial_settings = Settings::load();
-
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -96,6 +93,7 @@ pub fn run() {
             commands::audio_file_source::serve_audio_source(&state, request)
         })
         .setup(|_app| {
+            _app.manage(SettingsState::open(_app.path().app_config_dir()?));
             if let Err(error) = diagnostics::init(_app.path().app_data_dir()?.join("logs")) {
                 eprintln!("[diagnostics] {error}");
             }
@@ -113,7 +111,6 @@ pub fn run() {
             }
             Ok(())
         })
-        .manage(SettingsState(Mutex::new(initial_settings)))
         .manage(AudioState {
             system_audio: Mutex::new(SystemAudioCapture::new()),
             microphone: Mutex::new(MicCapture::new()),

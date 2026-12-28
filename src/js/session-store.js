@@ -39,8 +39,8 @@ export class SessionStore {
 
     init({ engine, sourceLang, targetLang } = {}) {
         this._cancelAutosave();
-        this.id = this._generateId();
-        this.createdAt = new Date().toISOString();
+        this.id = null;
+        this.createdAt = null;
         this.endedAt = null;
         this.title = '';
         this.engine = engine || null;
@@ -71,11 +71,17 @@ export class SessionStore {
     }
 
     beginChunk({ engine, sourceLang, targetLang } = {}) {
+        const start = new Date();
+        if (!this.id) {
+            this.id = this._generateId(start);
+            this.createdAt = start.toISOString();
+        }
+        this.endedAt = null;
         if (engine) this.engine = engine;
         if (sourceLang) this.sourceLang = sourceLang;
         if (targetLang) this.targetLang = targetLang;
         this.currentChunk = {
-            started_at: new Date().toISOString(),
+            started_at: start.toISOString(),
             ended_at: null,
             segments: [],
         };
@@ -216,10 +222,11 @@ export class SessionStore {
         }
     }
 
-    _generateId() {
-        const d = new Date();
+    _generateId(d) {
+        // Keep the readable timestamp prefix while avoiding same-second overwrites.
+        const suffix = crypto.getRandomValues(new Uint32Array(1))[0].toString(16).padStart(8, '0');
         const p = n => String(n).padStart(2, '0');
-        return `${String(d.getFullYear()).slice(2)}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+        return `${String(d.getFullYear()).slice(2)}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}-${suffix}`;
     }
 
     _timeStr(d) {

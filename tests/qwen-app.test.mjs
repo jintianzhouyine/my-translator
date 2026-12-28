@@ -1,3 +1,4 @@
+import { ENGINES, liveDirection, OPENAI_TARGETS, LOCAL_SOURCES } from '../src/js/live-workspace.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -32,7 +33,7 @@ function deferred() {
 class Element {
     constructor() {
         this.value = '';
-        this.style = { display: '' };
+        this.style = { display: '', setProperty(name, value) { this[name] = value; } };
         this.dataset = {};
         this.disabled = false;
         this.checked = false;
@@ -145,6 +146,7 @@ function fixture(initialSettings = {}) {
         },
     };
     const App = vm.runInNewContext(appClass, {
+        ENGINES, liveDirection, OPENAI_TARGETS, LOCAL_SOURCES,
         settingsManager, document, QWEN_LANGS, validateQwenCall, languageName, hasRememberedEngine, isQwenMixSetting, DiagnosticLogger,
         readDesktopSubtitleAppearance, normalizeDesktopSubtitleMaxTurns,
         DESKTOP_SUBTITLE_STYLE_PREFIXES, normalizeDesktopSubtitleCursorRadius, normalizeDesktopSubtitleGrouping,
@@ -262,10 +264,9 @@ test('real App.init restores saved Qwen mode before the first settings visit or 
     assert.equal(f.element('live-lang').textContent, '中文 ↔ 英语');
     assert.equal(f.pills.find(button => button.dataset.engineClass === 'qwen').classList.contains('active'), true);
     assert.equal(f.pills.find(button => button.dataset.engineClass === 'standard').classList.contains('active'), false);
-    for (const id of ['select-audio-source', 'section-audio-source', 'section-languages', 'btn-tts', 'btn-openai-audio']) {
+    for (const id of ['select-audio-source', 'section-audio-source', 'section-languages', 'btn-tts']) {
         assert.equal(f.element(id).style.display, 'none', `${id} must be hidden for the saved Qwen mode`);
     }
-    assert.equal(f.element('check-tts-enabled').disabled, true);
     assert.equal(f.element('section-qwen-options').style.display, '');
     assert.equal(f.app.qwenSettingsUI.settings.qwen_workspace_id, configured.qwen_workspace_id);
     assert.equal(f.pendingSaves.length, 0, 'restoring the UI must not rewrite settings');
@@ -281,7 +282,6 @@ test('real App.init keeps legacy controls available when the saved engine is Son
     assert.equal(f.element('select-audio-source').style.display, '');
     assert.equal(f.element('section-languages').style.display, '');
     assert.equal(f.element('btn-tts').style.display, '');
-    assert.equal(f.element('check-tts-enabled').disabled, false);
     assert.equal(f.element('section-qwen-options').style.display, 'none');
     assert.equal(f.pendingSaves.length, 0);
     assert.equal(f.element('engine-picker').style.display, 'none');
@@ -528,6 +528,7 @@ test('editing a managed live call pins its physical devices even after the syste
     assert.equal(f.element('select-qwen-microphone').value, 'Physical mic');
     assert.equal(f.element('select-qwen-system-device').value, 'Headphones');
     assert.equal(f.saved().qwen_microphone_device, '', 'opening a form does not persist changes');
+    f.element('input-qwen-workspace').value = 'new-workspace';
     f.app.pause = async () => { f.events.push('qwen:pause'); };
     const saving = f.app._saveSettingsFromForm();
     await nextTurn();
@@ -538,6 +539,119 @@ test('editing a managed live call pins its physical devices even after the syste
     f.pendingSaves[0].resolve();
     await saving;
     assert.equal(f.saved().qwen_microphone_device, 'Physical mic');
+});
+
+function settingsForm(initial, { fileOnly = false } = {}) {
+    const f = fixture(initial);
+    f.app._fileSettings = fileOnly;
+    f.app.qwenSettingsUI = new RealQwenSettingsUI({
+        document: f.document,
+        invoke: async command => {
+            f.events.push(command);
+            return { inputs: [], outputs: [] };
+        },
+    });
+    f.app._refreshKeyStatus = () => {};
+    f.app._updateTTSProviderUI = () => {};
+    f.app.pause = async () => f.events.push('pause');
+    f.app._populateSettingsForm();
+    return f;
+}
+
+test('saving a display edit preserves legacy values, ignores missing call devices and keeps recording', async () => {
+    const f = settingsForm({
+        translation_mode: 'qwen', qwen_output_device: '', qwen_workspace_id: '',
+        qwen_glossary_inbound: { 'A=B': '旧词条' }, font_size: 16, overlay_opacity: 0.856,
+        local_tts_speed: 1.6, microsoft_v2_voice: 'custom', tts_speed: 1.75, tts_enabled: true,
+    });
+    f.app.isRunning = true;
+    f.element('range-font-size').value = '22';
+    f.element('select-microsoft-voice').value = 'late-catalog-choice';
+    const saving = f.app._saveSettingsFromForm();
+    assert.deepEqual(f.pendingSaves[0].patch, { font_size: 22 });
+    assert.ok(!f.events.includes('pause'));
+    f.pendingSaves[0].resolve();
+    await saving;
+    assert.equal(f.saved().local_tts_speed, 1.6);
+    assert.equal(f.saved().microsoft_v2_voice, 'custom');
+    assert.equal(f.saved().tts_speed, 1.75);
+    assert.equal(f.saved().tts_enabled, true);
+    assert.deepEqual(f.saved().qwen_glossary_inbound, { 'A=B': '旧词条' });
+});
+
+test('saving an untouched form does not pause, write settings or mark onboarding complete', async () => {
+    const f = settingsForm({ translation_mode: 'qwen', qwen_output_device: '', engine_selection_completed: false });
+    f.app.isRunning = true;
+    await f.app._saveSettingsFromForm();
+    assert.equal(f.pendingSaves.length, 0);
+    assert.ok(!f.events.includes('pause'));
+    assert.ok(f.events.includes('view:overlay'));
+    assert.equal(f.saved().engine_selection_completed, false);
+});
+
+test('file settings save just Qwen credentials and terms without touching the live engine or devices', async () => {
+    const f = settingsForm({ translation_mode: 'soniox', qwen_output_device: '', qwen_duplex_enabled: true },
+        { fileOnly: true });
+    f.app._initAudioFileTranslation();
+    const showView = f.app._showView;
+    f.app._showView = (view, origin) => assert.deepEqual([view, origin], ['settings', 'audio-file']);
+    f.app.audioFileUI.onOpenSettings();
+    f.app._showView = showView;
+    f.app.qwenSettingsUI.setVisible(true, { fileOnly: true });
+    assert.ok(!f.events.includes('list_audio_devices'));
+    f.element('input-qwen-key').value = '  new-test-key  ';
+    f.element('input-qwen-workspace').value = 'new-space';
+    f.element('select-qwen-region').value = 'ap-southeast-1';
+    f.element('input-qwen-glossary-outbound').value = '术语 = term';
+    f.element('input-qwen-glossary-inbound').value = 'Term = 译词';
+    f.element('select-qwen-microphone').value = 'hidden-device';
+    f.element('check-qwen-duplex').checked = false;
+    f.element('range-font-size').value = '66';
+    const saving = f.app._saveSettingsFromForm();
+    assert.deepEqual(f.pendingSaves[0].patch, {
+        qwen_api_key: 'new-test-key', qwen_workspace_id: 'new-space', qwen_region: 'ap-southeast-1',
+        qwen_glossary_outbound: { '术语': 'term' }, qwen_glossary_inbound: { Term: '译词' },
+    });
+    f.pendingSaves[0].resolve();
+    await saving;
+    assert.equal(f.saved().translation_mode, 'soniox');
+    assert.equal(f.saved().qwen_duplex_enabled, true);
+    assert.ok(!f.events.includes('pause'));
+});
+
+test('file settings reject malformed workspace IDs and glossary rows without closing the form', async () => {
+    const f = settingsForm({ qwen_output_device: '' }, { fileOnly: true });
+    f.element('input-qwen-workspace').value = 'invalid/id';
+    await f.app._saveSettingsFromForm();
+    assert.match(f.toasts.at(-1).message, /业务空间/);
+    f.element('input-qwen-workspace').value = 'valid-id';
+    f.element('input-qwen-glossary-inbound').value = 'missing translation';
+    await f.app._saveSettingsFromForm();
+    assert.match(f.toasts.at(-1).message, /第 1 行/);
+    assert.equal(f.pendingSaves.length, 0);
+    assert.ok(!f.events.includes('view:overlay'));
+    assert.equal(f.element('settings-view').inert, false);
+});
+
+test('a pending form save blocks duplicate commits and unlocks the same draft after a write failure', async () => {
+    const f = settingsForm({ font_size: 16 });
+    f.element('range-font-size').value = '21';
+    const saving = f.app._saveSettingsFromForm();
+    assert.equal(f.element('btn-save-settings').disabled, true);
+    assert.equal(f.element('settings-view').inert, true);
+    await f.app._saveSettingsFromForm();
+    assert.equal(f.pendingSaves.length, 1);
+    f.pendingSaves[0].reject(new Error('disk full'));
+    await saving;
+    assert.ok(!f.events.includes('view:overlay'));
+    assert.equal(f.element('btn-save-settings').disabled, false);
+    assert.equal(f.element('settings-view').inert, false);
+    const retry = f.app._saveSettingsFromForm();
+    assert.deepEqual(f.pendingSaves[1].patch, { font_size: 21 });
+    f.pendingSaves[1].resolve();
+    await retry;
+    assert.equal(f.saved().font_size, 21);
+    assert.ok(f.events.includes('view:overlay'));
 });
 
 test('opening settings without an active managed route preserves default device choices', () => {
@@ -911,4 +1025,56 @@ test('the main-window lock menu can unlock a click-through desktop subtitle wind
     assert.equal(f.element('check-desktop-subtitle-locked').checked, false);
     assert.equal(f.desktopConfigurations.at(-1).desktop_subtitle_locked, false);
     assert.equal(unlock.disabled, false);
+});
+
+test('live readiness uses the same checks as Start and avoids invalid engine sessions', async () => {
+    for (const [settings, reason] of [
+        [{ soniox_api_key: '' }, /Soniox API/],
+        [{ translation_mode: 'qwen', qwen_output_device: '' }, /虚拟设备/],
+        [{ translation_mode: 'openai', target_language: 'cy' }, /不支持/],
+    ]) {
+        const f = fixture(settings);
+        f.app._updateEmptyState();
+        assert.equal(f.element('status-text').textContent, '待配置');
+        assert.match(f.element('empty-hint').textContent, reason);
+        await f.app.start();
+        assert.equal(f.toasts.at(-1).message, f.element('empty-hint').textContent);
+        assert.ok(f.events.includes('view:settings'));
+        assert.equal(f.chunks.length, 0);
+    }
+});
+
+test('viewing an OpenAI draft keeps inactive Soniox direction and unsupported language choices', () => {
+    const f = fixture();
+    f.app._updateModeUI('openai');
+    assert.equal(f.element('select-translation-type').disabled, true);
+    assert.equal(f.element('select-translation-type').value, 'two_way');
+    assert.equal(f.element('select-target-lang').value, 'cy');
+    f.app._updateModeUI('soniox');
+    assert.equal(f.element('select-translation-type').disabled, false);
+    assert.equal(f.element('select-translation-type').value, 'two_way');
+    assert.equal(f.element('select-target-lang').value, 'cy');
+    assert.equal(f.pendingSaves.length, 0);
+});
+
+test('source changes serialize capture, roll back on write failure and respect navigation', async () => {
+    for (const result of ['failed', 'navigated', 'saved']) {
+        const f = fixture();
+        f.app.isRunning = true;
+        f.app.pause = async () => { f.app.isRunning = false; };
+        const change = f.app._setSource('microphone');
+        await nextTurn();
+        assert.equal(f.element('select-audio-source').disabled, true);
+        await f.app._toggleLive();
+        await f.app._setSource('both');
+        assert.equal(f.started.length, 0);
+        assert.equal(f.pendingSaves.length, 1);
+        if (result === 'navigated') f.app._navigationVersion++;
+        if (result === 'failed') f.pendingSaves[0].reject(new Error('storage unavailable'));
+        else f.pendingSaves[0].resolve();
+        await change;
+        assert.equal(f.element('select-audio-source').disabled, false);
+        assert.equal(f.element('select-audio-source').value, result === 'failed' ? 'system' : 'microphone');
+        assert.equal(f.started.length, result === 'saved' ? 1 : 0);
+    }
 });

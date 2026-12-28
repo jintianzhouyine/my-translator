@@ -1,3 +1,4 @@
+import { ENGINES, liveDirection, OPENAI_TARGETS, LOCAL_SOURCES } from '../src/js/live-workspace.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -91,6 +92,7 @@ function fixture({ diagnostics = false } = {}) {
     }
     const settings = { translation_mode: 'openai', openai_api_key: 'test-key', source_language: 'en', target_language: 'zh' };
     const App = vm.runInNewContext(appClass, {
+        ENGINES, liveDirection, OPENAI_TARGETS, LOCAL_SOURCES,
         InjectedOpenAiClient: OpenAiRealtimeClient, InjectedOutputQueue: class { flush() {} close() {} },
         InjectedQwenClient: class {
             constructor() { qwenClients.push(this); }
@@ -409,7 +411,8 @@ test('the start/stop keyboard shortcut cancels a pending restart without startin
     await f.tick(60000);
     assert.equal(f.starts.length, 1);
     assert.equal(f.app.sessionStartTime, sessionStart);
-    assert.equal(f.element('btn-start-label').textContent, '开始');
+    assert.equal(f.element('btn-start-label').textContent, '继续翻译');
+    assert.equal(f.element('btn-end').hidden, false);
     assert.equal(f.captureRunning(), false);
 });
 
@@ -573,4 +576,24 @@ test('About opens the diagnostic directory after flushing logs without pausing l
     assert.equal(f.app.isRunning, true);
     assert.equal(f.element('btn-open-logs').disabled, false);
     await f.app.pause(); await f.app.diagnostics.flush();
+});
+
+test('ending a paused session retains its retry action until the final save succeeds', async () => {
+    const f = fixture();
+    await f.startSession();
+    f.event(0, { type: 'transcript', text: '测试', is_final: true });
+    await f.app.pause();
+    assert.equal(f.element('btn-end').hidden, false);
+    let saves = 0;
+    f.sessionStore.endSession = async () => ++saves === 1 ? 'failed' : 'saved';
+    await f.app._toggleLive(true);
+    assert.equal(f.element('btn-start-label').textContent, '继续翻译');
+    assert.equal(f.element('btn-end').hidden, false);
+    assert.ok(f.app.sessionStartTime);
+    await f.app._toggleLive(true);
+    assert.equal(f.element('btn-end').hidden, true);
+    assert.equal(f.element('btn-start-label').textContent, '开始翻译');
+    assert.equal(f.app.sessionStartTime, null);
+    assert.equal(saves, 2);
+    assert.equal(f.starts.length, 1);
 });

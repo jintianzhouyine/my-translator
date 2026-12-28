@@ -2,18 +2,22 @@
 
 [中文](audio-file-translation.md) · [English](audio-file-translation.en.md) · [Documentation](README.en.md)
 
-Open **音频翻译** (Audio translation) at the top, choose a local file and target language, then click **开始翻译** (Start translation). This uses the Bailian API key, workspace and region saved under **设置 → 翻译引擎 → Qwen** (Settings → Translation engine → Qwen). It does not require a microphone, screen-capture permission or a virtual audio device. The current app interface is primarily Chinese; the Chinese labels identify the controls in the app.
+Select **音频翻译** (Audio translation) in the sidebar. If live translation is running, the app pauses capture and keeps the current session open.
+
+1. Select **百炼与词典设置** (Bailian and dictionaries), enter your API key, workspace ID and region, then select **保存并关闭** (Save and close). If you have already configured [Qwen](qwen-duplex.en.md), you can skip this step. File translation shares the connection settings and dictionaries with Qwen calls. It leaves the live engine unchanged and requires no microphone, screen-capture permission or virtual audio device.
+2. Select **选择本地音频** (Choose local audio) and choose a target language under **翻译为** (Translate to). Optionally choose a dictionary or expand **分段与重试设置** (Splitting and retries) to adjust processing.
+3. Select **开始翻译** (Start translation). Switching views pauses audio playback while the file job continues. To resume live translation, wait for the job to finish or select **取消翻译** (Cancel translation), then return to the live view.
 
 File selection and splitting happen locally. Audio is sent to Bailian, with model usage charges, only after you start translation. The model is `qwen3.8-livetranslate-flash-realtime`: each request uses a separate text-translation session and sends audio in approximately 100ms packets.
 
 ## Acceleration, retries and skipping
 
-- The default **加速：2 段并行** (Accelerated: 2 concurrent parts) processes at most two requests at a time. It further divides the selected recording within its existing split boundaries into requests of up to two minutes. A single part longer than 30 seconds is split into at least two requests. Manually imported, pre-split files retain their file boundaries. You can choose **顺序：1 段处理** (Sequential: 1 part) to preserve the original segmentation.
-- Each stream retains its input sample rate and sends audio at about real-time speed. Running two requests concurrently can shorten the total wait, but short recordings, provider queues, networks and rate limits affect the actual gain; twice the speed is not guaranteed. Pacing includes time spent reading PCM so it does not accumulate an extra delay for each packet.
+- Under **分段与重试设置 → 处理方式** (Splitting and retries → Processing mode), the default **加速 · 最多 2 段并行** (Accelerated) processes up to two requests at a time. It further divides the selected recording within its existing split boundaries into requests of up to two minutes. A single part longer than 30 seconds is split into at least two requests. Manually imported, pre-split files retain their file boundaries. Choose **稳定 · 单段依次处理** (Sequential) to preserve the original segmentation.
+- Each stream sends audio at about real-time speed. Running two requests concurrently can shorten the total wait. Short recordings, provider queues, networks and rate limits affect the actual gain, so the speedup may be less than twofold. Pacing includes time spent reading PCM to avoid accumulating an extra delay for each packet.
 - Intermediate translations appear immediately under **正在生成** (Generating). Finalized text enters the caption list; provisional text is not exported.
 - By default, network interruptions, timeouts, service failures and rate limits retry up to twice, after 2 and 5 seconds. You can select one retry or disable automatic retries. All parts and retries share a local minimum connection interval of 7.5 seconds and a limit of 8 new connections per minute. Hitting these limits adds a wait to avoid repeatedly triggering provider rate limits.
 - Invalid keys, permissions, balance or configuration errors do not retry automatically and stop submission of subsequent requests. After correcting settings, retry unfinished parts. A local decoding failure only marks the affected part; no paid translation session is opened for that part.
-- Once automatic retries are exhausted, the affected request's part shows **失败** (Failed), while other parts continue. Use **重试此片段** (Retry this part) or **跳过失败片段** (Skip failed part). **Skipping is available only for failed parts, not normally running requests.** A skipped part can still be retried manually.
+- Once automatic retries are exhausted, the affected part shows **请求失败** (Request failed) while other parts continue. In **分段与重试设置**, use **重试此片段** (Retry this part) or **跳过失败片段** (Skip failed part). **Only failed parts can be skipped.** A skipped part can still be retried manually.
 - Completed translations are retained. Retrying resends only the selected part and replaces that part's previous partial results on success, avoiding duplicate captions. Retrying repeats model usage for that audio and may incur another charge.
 - After cancelling the job, **重试未完成片段** (Retry unfinished parts) resumes unfinished work in the current window without processing completed or deliberately skipped parts again. Retries keep the previous target language and dictionary direction. A retry started while idle reads newly saved credentials and dictionary contents. **重新翻译** (Translate again) restarts from the beginning. The recovery queue is not preserved after exiting the app.
 
@@ -23,12 +27,12 @@ File selection and splitting happen locally. Audio is sent to Bailian, with mode
 - The initial split plan uses 20-minute parts; you can choose 5, 10, 20 or 30 minutes. Accelerated mode further divides requests when translation begins. Files exceeding the older 100 MiB / 30-minute limit no longer need to be compressed as a whole first.
 - Audio is decoded locally to 16kHz mono PCM16. Native decoding prepares one part at a time and retains at most two active part caches, releasing them after completion. The whole recording is not decoded into memory, and recognition does not require playing it aloud.
 - FFmpeg and ffprobe must be on the local PATH, in common Homebrew locations, or beside the application executable. Current installers do not include them. If they are missing, the page offers manual import of pre-split files.
-- No dictionary is applied by default. You can explicitly choose the saved **我的话 → 对方** (My speech → Other participant) or **对方 → 字幕** (Other participant → Captions) dictionary. Check that its translations suit the target language. See [terminology configuration](qwen-duplex.en.md).
+- No dictionary is applied by default. Under **使用已保存的词典** (Use saved dictionary), choose **本机字幕词典** (Incoming captions) or **发给对方的词典** (Outgoing speech). Check that its translations suit the target language. See [terminology configuration](qwen-duplex.en.md).
 - You can cancel during translation. Completed text is retained for partial export or retrying only the unfinished parts.
 
 ## Automatic splitting failures and manual splitting
 
-After selecting a file, the app shows the planned time ranges. If a part fails to decode, choose a shorter automatic duration and click **重新分段** (Split again), or enter manual split points.
+After selecting a file, expand **分段与重试设置** to see the planned time ranges. The app expands this section automatically if splitting fails or the job finishes with incomplete parts. If a part fails to decode, choose a shorter automatic duration and click **重新分段** (Split again), or select **自定义分割点** (Custom split points) under **分段方式** (Splitting mode).
 
 Manual points accept seconds, `minutes:seconds` or `hours:minutes:seconds`, including decimals, one per line or comma-separated. For example, entering `15:00, 30:00` for a 45-minute file creates three parts. Zero and the end of the file are added automatically. Points cannot repeat or fall outside the recording, and each part must be at most 30 minutes. Click **应用分割点** (Apply split points) before starting translation. You can preview boundaries by clicking parts in the list.
 
@@ -46,7 +50,7 @@ Timing is at speech-segment level rather than word-level forced alignment, so re
 
 ## Export
 
-Choose **译文** (Translation), **原文** (Source) or **原文与译文** (Source + translation), then SRT, VTT or TXT. Select the destination in the system save dialog.
+Under **导出** (Export), choose **译文** (Translation), **原文** (Source) or **原文与译文** (Source + translation), then SRT, VTT or TXT. Select the destination in the system save dialog. If any segment lacks source text, only translation export is available.
 
 - SRT/VTT use the original audio timeline and can be played alongside that file.
 - TXT includes text without subtitle timing.

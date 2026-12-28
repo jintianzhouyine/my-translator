@@ -1,6 +1,6 @@
 // Session-aware transcript persistence (.md + .json sidecar pairs).
 //
-// File pair: session-{YYMMDD-HHMM}.md (human-readable) + .json (structured).
+// File pair: session-{YYMMDD-HHMMSS-suffix}.md (human-readable) + .json (structured).
 // Writes are atomic: write to {path}.tmp then rename, so a crash mid-write
 // never corrupts an existing file.
 //

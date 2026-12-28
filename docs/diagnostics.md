@@ -2,12 +2,14 @@
 
 [中文](diagnostics.md) · [English](diagnostics.en.md) · [文档目录](README.md)
 
-打开 **设置 → 关于 → 诊断日志 → 打开日志目录**，即可在 Windows 文件资源管理器或 macOS Finder 中查看日志。界面也显示实际目录，可选中复制。
+打开 **设置 → 关于与更新 → 诊断日志 → 打开日志目录**，即可在 Windows 文件资源管理器或 macOS Finder 中查看日志。界面也显示实际目录，可选中复制。
 
-默认目录是应用数据目录中的 `logs`：
+Studio 的日志与旧版分开保存。首次导入设置时，旧版日志仍留在原来的 `com.personal.translator` 目录。排查 Studio 问题时请使用下表中的目录。
 
-- Windows：`%APPDATA%\com.personal.translator\logs`
-- macOS：`~/Library/Application Support/com.personal.translator/logs`
+| 系统 | Studio 默认日志目录 |
+| --- | --- |
+| Windows | `%APPDATA%\com.personal.translator.studio\logs` |
+| macOS | `~/Library/Application Support/com.personal.translator.studio/logs` |
 
 文件按本机日期命名，例如 `translator-2026-11-17.log`；事件时间包含本机时区。自动保留**今天及前 6 天**，共 7 个日期的日志。启动、跨日写入、打开日志目录及每小时维护时清理旧日志。应用关闭期间不运行清理，下次启动补做。
 

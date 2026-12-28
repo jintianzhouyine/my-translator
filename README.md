@@ -1,8 +1,4 @@
 <p align="center">
-  <img src="banner.png?v=2" alt="My Translator — 实时语音翻译与双语字幕">
-</p>
-
-<p align="center">
   <strong>简体中文</strong> · <a href="README.en.md">English</a>
 </p>
 
@@ -15,22 +11,26 @@
   <img src="https://img.shields.io/github/stars/jintianzhouyine/my-translator?style=flat&color=yellow" alt="本项目 Star 数">
 </p>
 
-# My Translator · 我的翻译器
+# MyTranslator Studio
 
 一款基于 Tauri 2 的桌面语音翻译工具，支持**实时双语字幕、双向通话译音和音频文件翻译**。采集系统声音或麦克风后，通过自己配置的云端服务完成识别与翻译，也可在 Apple Silicon 上使用实验性的本地翻译模式。
 
 软件只需安装在自己的电脑上：阅读对方讲话的翻译字幕，或将自己的讲话翻译成语音，通过虚拟麦克风送给会议中的对方。当前应用界面主要为中文；项目文档提供中文和英文版本。
 
-[下载最新版](https://github.com/jintianzhouyine/my-translator/releases/latest) · [文档目录](docs/README.md) · [反馈问题](https://github.com/jintianzhouyine/my-translator/issues)
+**[Studio 0.10.15](docs/releases/v0.10.15.md)** 支持在 Windows 上与旧版 MyTranslator 并存。首次启动自动导入旧配置，后续各自保存。可按[本地 Windows 打包说明](docs/releasing.md)构建当前源码。
+
+![Studio 实时翻译工作台](docs/images/studio-workspace.png)
+
+[已发布版本](https://github.com/jintianzhouyine/my-translator/releases/latest) · [文档目录](docs/README.md) · [反馈问题](https://github.com/jintianzhouyine/my-translator/issues)
 
 ## 下载与安装
 
-当前发布的安装包为：
+Studio 使用以下安装包名称。
 
 | 电脑 | 安装包 |
 | --- | --- |
-| Mac M 系列（Apple Silicon） | `MyTranslator_<版本>_aarch64.dmg` |
-| Windows Intel / AMD 64 位 | `MyTranslator_<版本>_x64-setup.exe` |
+| Mac M 系列（Apple Silicon） | `MyTranslatorStudio_<版本>_aarch64.dmg` |
+| Windows Intel / AMD 64 位 | `MyTranslatorStudio_<版本>_x64-setup.exe` |
 
 Release 中的 `SHA256SUMS` 可用于校验安装包。应用内「检查更新」会检查当前仓库的正式 Release，并引导手动下载；新版本通过 GitHub Actions 手动构建。Windows ARM64 的旧安装包保留在 [v0.10.0](https://github.com/jintianzhouyine/my-translator/releases/tag/v0.10.0)，当前不提供新的 Windows ARM64 或 Mac Intel 安装包。
 
@@ -41,7 +41,7 @@ macOS 安装包使用 ad-hoc 签名，未经 Apple 公证；Windows 安装包未
 ### 实时字幕
 
 - 采集系统声音、麦克风，或同时采集两者。
-- 显示译文，或开启「双语字幕」显示原文＋译文；支持上下排列和左右双栏对照。
+- 字幕区可直接切换「双语对照」「仅译文」「分栏」。
 - 可开启桌面歌词式透明置顶字幕，选择原文、译文或双语，以及自己、对方或双方的话；支持不透明度、字体样式及鼠标穿透锁定。
 - 提供置顶窗口、精简模式、字体大小和颜色调整，以及不会打断历史阅读的自动滚动。
 - 保存和浏览本机会话记录；字幕显示开关不会删除已收到的原文。
@@ -58,7 +58,7 @@ macOS 安装包使用 ad-hoc 签名，未经 Apple 公证；Windows 安装包未
 ```
 
 - 分别设置「对方听到的语言」和「我阅读字幕的语言」，输入语种自动识别。
-- 实时页右上角独立控制发给对方的**原声、译音及各自音量**。
+- 实时页「发给对方」一栏可独立控制发给对方的**原声、译音及各自音量**。
 - 支持将虚拟输入设为系统默认麦克风；暂停、停止、启动失败或正常退出后恢复记录的音频设备。强制结束进程后，在下次启动时尝试恢复。
 - 自动配对支持 macOS BlackHole 和 Windows 标准名称的 VB-CABLE（含 A/B/C/D）；其他设备可使用手动路由。
 - 只想阅读字幕时，可以关闭双向通话，无需虚拟麦克风。
@@ -110,13 +110,13 @@ cd my-translator
 npm ci
 ```
 
-Windows x64 在构建前还需准备语音库：
+Windows x64 在同一个 PowerShell 窗口中先准备语音库，再启动应用。
 
 ```powershell
 ./scripts/prepare-windows-x64.ps1
 ```
 
-准备完成后启动应用：
+准备完成后运行以下命令。
 
 ```bash
 npm run dev

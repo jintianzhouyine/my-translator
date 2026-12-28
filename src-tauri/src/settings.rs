@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// Translation term: source → target mapping for Soniox
@@ -281,54 +282,273 @@ fn default_local_tts_speed() -> f32 {
     1.0
 }
 
-/// Get the settings file path
-/// ~/Library/Application Support/com.personal.translator/settings.json
-fn settings_path() -> PathBuf {
-    let mut path = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-    path.push("com.personal.translator");
-    path.push("settings.json");
-    path
+const LEGACY_ID: &str = "com.personal.translator";
+const SETTINGS_FILE: &str = "settings.json";
+
+// Do not put serde errors or file contents into IPC responses. They can contain credentials.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LoadError {
+    Studio,
+    Legacy,
+    Import,
 }
 
-impl Settings {
-    /// Load settings from disk, or return defaults
-    pub fn load() -> Self {
-        let path = settings_path();
-        if path.exists() {
-            match fs::read_to_string(&path) {
-                Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
-                Err(_) => Self::default(),
-            }
-        } else {
-            Self::default()
+impl LoadError {
+    fn message(self) -> String {
+        match self {
+            Self::Studio => "无法读取 Studio 的 settings.json。为保护已有配置，已暂停保存。请修复文件或访问权限后重启。",
+            Self::Legacy => "无法读取旧版 settings.json。可修复后重启以重试导入，或直接保存新的 Studio 配置。",
+            Self::Import => "无法创建 Studio 配置。旧版配置未改动，请检查目录写入权限后重启。",
+        }
+        .to_string()
+    }
+}
+
+/// Stage a private, complete file on the same volume before publishing it.
+fn stage(directory: &Path, data: &[u8]) -> io::Result<tempfile::NamedTempFile> {
+    fs::create_dir_all(directory)?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(data)?;
+    file.as_file().sync_all()?;
+    Ok(file)
+}
+
+fn decode(bytes: &[u8], error: LoadError) -> Result<Settings, LoadError> {
+    // Older Windows editors sometimes add a UTF-8 BOM. A Serde struct can
+    // also accept a positional array, which has never been a settings file.
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    if !bytes.trim_ascii_start().starts_with(b"{") {
+        return Err(error);
+    }
+    serde_json::from_slice(bytes).map_err(|_| error)
+}
+
+fn load(directory: &Path) -> Result<Settings, LoadError> {
+    let legacy = directory.with_file_name(LEGACY_ID);
+    // Even an accidental development identifier override must not write into the old profile.
+    if directory
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(LEGACY_ID))
+        || matches!((directory.canonicalize(), legacy.canonicalize()), (Ok(a), Ok(b)) if a == b)
+    {
+        return Err(LoadError::Studio);
+    }
+    let path = directory.join(SETTINGS_FILE);
+    match fs::read(&path) {
+        Ok(bytes) => return decode(&bytes, LoadError::Studio),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Err(LoadError::Studio),
+    }
+
+    let bytes = match fs::read(legacy.join(SETTINGS_FILE)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Settings::default()),
+        Err(_) => return Err(LoadError::Legacy),
+    };
+    // Validate before copying. Keep the original bytes, including any fields we don't know.
+    let imported = decode(&bytes, LoadError::Legacy)?;
+    let copy = stage(directory, &bytes).map_err(|_| LoadError::Import)?;
+    match copy.persist_noclobber(&path) {
+        Ok(_) => Ok(imported),
+        // A second launch may have completed migration or saved settings first.
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+            let current = fs::read(path).map_err(|_| LoadError::Studio)?;
+            decode(&current, LoadError::Studio)
+        }
+        Err(_) => Err(LoadError::Import),
+    }
+}
+
+/// `directory` comes from Tauri's app_config_dir and follows its bundle identifier.
+pub struct SettingsState {
+    directory: PathBuf,
+    pub current: Mutex<Result<Settings, LoadError>>,
+}
+
+impl SettingsState {
+    pub fn open(directory: PathBuf) -> Self {
+        Self {
+            current: Mutex::new(load(&directory)),
+            directory,
         }
     }
 
-    /// Save settings to disk
-    pub fn save(&self) -> Result<(), String> {
-        let path = settings_path();
+    pub fn get(&self) -> Result<Settings, String> {
+        self.current
+            .lock()
+            .map_err(|_| "无法读取设置")?
+            .clone()
+            .map_err(LoadError::message)
+    }
 
-        // Ensure parent directory exists
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create config dir: {}", e))?;
+    pub fn models_path(&self) -> Result<PathBuf, String> {
+        let current = self.current.lock().map_err(|_| "无法读取设置")?;
+        let configured = match &*current {
+            Ok(settings) => settings.local_tts_models_dir.trim(),
+            Err(LoadError::Legacy) => "",
+            Err(error) => return Err(error.message()),
+        };
+        if configured.is_empty() {
+            Ok(self.directory.join("piper-models"))
+        } else {
+            Ok(PathBuf::from(configured))
         }
+    }
 
-        let json = serde_json::to_string_pretty(self)
-            .map_err(|e| format!("Failed to serialize: {}", e))?;
-
-        fs::write(&path, json).map_err(|e| format!("Failed to write settings: {}", e))?;
-
+    pub fn save(&self, settings: Settings) -> Result<(), String> {
+        let mut current = self.current.lock().map_err(|_| "无法保存设置")?;
+        if let Err(error) = &*current {
+            if *error != LoadError::Legacy {
+                return Err(error.message());
+            }
+        }
+        let bytes = serde_json::to_vec_pretty(&settings).map_err(|_| "设置格式无效")?;
+        let file =
+            stage(&self.directory, &bytes).map_err(|e| format!("无法写入 Studio 配置：{e}"))?;
+        file.persist(self.directory.join(SETTINGS_FILE))
+            .map_err(|e| format!("无法保存 Studio 配置：{}", e.error))?;
+        *current = Ok(settings);
         Ok(())
     }
 }
 
-/// Thread-safe settings state managed by Tauri
-pub struct SettingsState(pub Mutex<Settings>);
-
 #[cfg(test)]
 mod tests {
-    use super::Settings;
+    use super::{Settings, SettingsState, LEGACY_ID, SETTINGS_FILE};
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn profiles() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = root.path().join(LEGACY_ID);
+        let studio = root.path().join("com.personal.translator.studio");
+        fs::create_dir(&legacy).unwrap();
+        (root, legacy.join(SETTINGS_FILE), studio)
+    }
+
+    #[test]
+    fn first_launch_imports_valid_legacy_settings_once_and_never_writes_back() {
+        let (_root, legacy, studio) = profiles();
+        let sample = r#"{
+            "translation_mode":"qwen",
+            "qwen_api_key":"test-only",
+            "qwen_glossary_outbound":{"示例":"Example"},
+            "desktop_subtitle_font_size":38,
+            "unrecognized_field":1
+        }"#;
+        fs::write(&legacy, sample).unwrap();
+
+        let state = SettingsState::open(studio.clone());
+        let mut imported = state.get().unwrap();
+        assert_eq!(imported.translation_mode, "qwen");
+        assert_eq!(imported.qwen_api_key, "test-only");
+        assert_eq!(imported.qwen_glossary_outbound["示例"], "Example");
+        assert_eq!(imported.desktop_subtitle_font_size, 38);
+        assert_eq!(imported.qwen_region, "cn-beijing");
+        assert_eq!(state.models_path().unwrap(), studio.join("piper-models"));
+        assert_eq!(
+            fs::read_to_string(studio.join(SETTINGS_FILE)).unwrap(),
+            sample
+        );
+
+        fs::write(&legacy, r#"{"translation_mode":"openai"}"#).unwrap();
+        assert_eq!(
+            SettingsState::open(studio.clone())
+                .get()
+                .unwrap()
+                .translation_mode,
+            "qwen"
+        );
+
+        imported.target_language = "ja".to_string();
+        state.save(imported).unwrap();
+        assert_eq!(
+            SettingsState::open(studio).get().unwrap().target_language,
+            "ja"
+        );
+        assert_eq!(
+            fs::read_to_string(legacy).unwrap(),
+            r#"{"translation_mode":"openai"}"#
+        );
+    }
+
+    #[test]
+    fn clean_install_reads_defaults_and_saves_only_to_studio() {
+        let (_root, legacy, studio) = profiles();
+        fs::remove_dir(legacy.parent().unwrap()).unwrap();
+        let state = SettingsState::open(studio.clone());
+        let mut settings = state.get().unwrap();
+        assert_eq!(settings.translation_mode, "soniox");
+        settings.local_tts_models_dir = studio.join("custom").to_string_lossy().into_owned();
+        state.save(settings).unwrap();
+        assert_eq!(state.models_path().unwrap(), studio.join("custom"));
+        assert!(studio.join(SETTINGS_FILE).exists());
+        assert!(!legacy.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn invalid_studio_profile_is_never_replaced_or_silently_downgraded() {
+        let (_root, legacy, studio) = profiles();
+        fs::write(legacy, r#"{"translation_mode":"openai"}"#).unwrap();
+        fs::create_dir(&studio).unwrap();
+        let path = studio.join(SETTINGS_FILE);
+        fs::write(&path, r#"{"font_size":"sensitive-value"}"#).unwrap();
+        let state = SettingsState::open(studio);
+        let error = state.get().unwrap_err();
+        assert!(error.contains("Studio"));
+        assert!(!error.contains("sensitive-value"));
+        assert!(state.save(Settings::default()).is_err());
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            r#"{"font_size":"sensitive-value"}"#
+        );
+    }
+
+    #[test]
+    fn repaired_legacy_profile_is_imported_on_retry_including_windows_bom() {
+        let (_root, legacy, studio) = profiles();
+        fs::write(&legacy, "[]").unwrap();
+        assert!(SettingsState::open(studio.clone()).get().is_err());
+        let data = "\u{FEFF} {\"target_language\":\"ko\"}";
+        fs::write(&legacy, data).unwrap();
+        assert_eq!(
+            SettingsState::open(studio.clone())
+                .get()
+                .unwrap()
+                .target_language,
+            "ko"
+        );
+        assert_eq!(
+            fs::read_to_string(studio.join(SETTINGS_FILE)).unwrap(),
+            data
+        );
+        assert_eq!(
+            SettingsState::open(studio).get().unwrap().target_language,
+            "ko"
+        );
+    }
+
+    #[test]
+    fn invalid_legacy_profile_allows_saving_an_independent_studio_profile() {
+        let (_root, legacy, studio) = profiles();
+        fs::write(&legacy, "{").unwrap();
+        let state = SettingsState::open(studio.clone());
+        assert!(state.get().unwrap_err().contains("旧版"));
+        assert!(!studio.join(SETTINGS_FILE).exists());
+        state.save(Settings::default()).unwrap();
+        assert!(state.get().is_ok());
+        assert_eq!(fs::read_to_string(legacy).unwrap(), "{");
+    }
+
+    #[test]
+    fn accidental_legacy_directory_override_cannot_modify_it() {
+        let (_root, legacy, _) = profiles();
+        fs::write(&legacy, "{}").unwrap();
+        let state = SettingsState::open(legacy.parent().unwrap().to_path_buf());
+        assert!(state.get().is_err());
+        assert!(state.save(Settings::default()).is_err());
+        assert_eq!(fs::read_to_string(legacy).unwrap(), "{}");
+    }
 
     #[test]
     fn old_settings_receive_qwen_defaults_without_losing_existing_values() {

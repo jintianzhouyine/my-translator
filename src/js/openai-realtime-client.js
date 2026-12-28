@@ -7,7 +7,8 @@ export class OpenAiRealtimeClient {
         Channel = globalThis.window?.__TAURI__?.core?.Channel,
         connectTimeoutMs = 20000, reconnectDelayMs = 1000, maxReconnects = 3,
         stableConnectionMs = 30000, disconnectTimeoutMs = 8000, sendTimeoutMs = 10000,
-        setTimeout: setTimer = globalThis.setTimeout, clearTimeout: clearTimer = globalThis.clearTimeout } = {}) {
+        setTimeout: setTimer = globalThis.setTimeout.bind(globalThis),
+        clearTimeout: clearTimer = globalThis.clearTimeout.bind(globalThis) } = {}) {
         Object.assign(this, { _invoke: invoke, _Channel: Channel, connectTimeoutMs, reconnectDelayMs,
             maxReconnects, stableConnectionMs, disconnectTimeoutMs, sendTimeoutMs,
             _setTimer: setTimer, _clearTimer: clearTimer });

@@ -3,8 +3,8 @@
 <plist version="1.0">
 <dict>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>Personal Translator needs screen recording access to capture system audio for translation.</string>
+    <string>MyTranslator Studio needs screen recording access to capture system audio for translation.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Personal Translator needs microphone access for real-time speech translation.</string>
+    <string>MyTranslator Studio needs microphone access for real-time speech translation.</string>
 </dict>
 </plist>

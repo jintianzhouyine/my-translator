@@ -1,6 +1,6 @@
 [package]
-name = "my-translator"
-version = "0.10.14"
+name = "my-translator-studio"
+version = "0.10.15"
 description = "Personal Real-time Speech Translator"
 authors = ["phucnt"]
 edition = "2021"
@@ -22,7 +22,6 @@ tauri = { version = "2", features = ["macos-private-api"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-dirs = "6"
 chrono = "0.4"
 cpal = "0.15"
 reqwest = { version = "0.12", features = ["rustls-tls", "stream"] }
@@ -40,6 +39,7 @@ rubato = "0.16"
 # Local offline TTS: Piper (VITS) via sherpa-onnx (static-linked, no dylib bundling).
 sherpa-onnx = "1.13.3"
 tauri-plugin-dialog = "2"
+tempfile = "3"
 # Model archive extraction (.tar.bz2) for downloaded Piper voices.
 tar = "0.4"
 bzip2 = "0.4"

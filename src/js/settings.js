@@ -97,9 +97,10 @@ class SettingsManager {
   async load() {
     try {
       const settings = await invoke('get_settings');
+      this.loadError = null;
       this.settings = migrateDesktopSubtitleSettings({ ...DEFAULT_SETTINGS, ...settings });
     } catch (err) {
-      console.error('Failed to load settings:', err);
+      this.loadError = String(err?.message || err);
       this.settings = migrateDesktopSubtitleSettings(DEFAULT_SETTINGS);
     }
     this._notify();
@@ -116,6 +117,7 @@ class SettingsManager {
       const merged = { ...this.settings, ...patch };
       await invoke('save_settings', { newSettings: merged });
       this.settings = merged;
+      this.loadError = null;
       this._notify();
       return true;
     });

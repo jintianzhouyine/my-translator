@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,7 +33,7 @@ function verify(t, { target = windowsTarget, binary = windowsExecutable(), confi
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'my-translator-release-test-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const executable = path.join(root, 'src-tauri', 'target', target, 'release',
-        `my-translator${target.endsWith('windows-msvc') ? '.exe' : ''}`);
+        `my-translator-studio${target.endsWith('windows-msvc') ? '.exe' : ''}`);
     fs.mkdirSync(path.dirname(executable), { recursive: true });
     fs.writeFileSync(executable, binary);
     fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ version: '0.10.1' }));
@@ -120,4 +121,62 @@ test('release verification rejects an invalid PE offset with a readable error', 
     const result = verify(t, { binary });
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /Invalid PE header offset/);
+});
+
+test('Studio has distinct application, executable and NSIS identities with matching release versions', () => {
+    const read = name => fs.readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
+    const config = JSON.parse(read('src-tauri/tauri.conf.json'));
+    const manifest = JSON.parse(read('package.json'));
+    const cargo = read('src-tauri/Cargo.toml').split('[lib]')[0];
+    assert.equal(config.productName, 'MyTranslator Studio');
+    assert.equal(config.identifier, 'com.personal.translator.studio');
+    assert.equal(config.version, manifest.version);
+    assert.equal(config.bundle.windows.nsis.installMode, 'currentUser');
+    assert.ok(read(`src-tauri/${config.bundle.windows.nsis.installerHooks}`).includes('NSIS_HOOK_PREINSTALL'));
+    assert.equal(/^name = "([^"]+)"/m.exec(cargo)[1], 'my-translator-studio');
+    assert.equal(/^version = "([^"]+)"/m.exec(cargo)[1], manifest.version);
+});
+
+const stageScript = fileURLToPath(new URL('../.github/scripts/prepare-installers.mjs', import.meta.url));
+
+function stageInstallers(t, { windowsOnly, legacy = false }) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-artifacts-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const artifacts = path.join(root, 'artifacts');
+    const source = windowsOnly
+        ? path.join(root, 'src-tauri', 'target', windowsTarget, 'release', 'bundle', 'nsis')
+        : artifacts;
+    fs.mkdirSync(path.join(root, 'src-tauri'), { recursive: true });
+    fs.mkdirSync(source, { recursive: true });
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ version: '0.10.15' }));
+    fs.writeFileSync(path.join(root, 'src-tauri', 'tauri.conf.json'), JSON.stringify({ productName: 'MyTranslator Studio' }));
+    const name = legacy ? 'MyTranslator' : 'MyTranslator Studio';
+    fs.writeFileSync(path.join(source, `${name}_0.10.15_x64-setup.exe`), windowsExecutable());
+    if (!windowsOnly) fs.writeFileSync(path.join(source, 'MyTranslator Studio_0.10.15_aarch64.dmg'), macExecutable());
+    const result = spawnSync(process.execPath, [stageScript, ...(windowsOnly ? ['--windows-only'] : [])],
+        { cwd: root, encoding: 'utf8' });
+    assert.ifError(result.error);
+    return { result, artifacts };
+}
+
+for (const windowsOnly of [true, false]) {
+    test(`stages ${windowsOnly ? 'manual Windows builds' : 'dual-platform releases'} with matching filenames and checksums`, t => {
+        const { result, artifacts } = stageInstallers(t, { windowsOnly });
+        assert.equal(result.status, 0, result.stderr);
+        const files = ['MyTranslatorStudio_0.10.15_x64-setup.exe'];
+        if (!windowsOnly) files.unshift('MyTranslatorStudio_0.10.15_aarch64.dmg');
+        assert.deepEqual(fs.readdirSync(artifacts).sort(), [...files, 'SHA256SUMS']);
+        const sums = files.map(file => {
+            const original = file.endsWith('.exe') ? windowsExecutable() : macExecutable();
+            assert.deepEqual(fs.readFileSync(path.join(artifacts, file)), original);
+            return `${createHash('sha256').update(original).digest('hex')}  ${file}\n`;
+        });
+        assert.equal(fs.readFileSync(path.join(artifacts, 'SHA256SUMS'), 'utf8'), sums.join(''));
+    });
+}
+
+test('a legacy installer cannot be staged as a Studio release', t => {
+    const { result, artifacts } = stageInstallers(t, { windowsOnly: true, legacy: true });
+    assert.notEqual(result.status, 0);
+    assert.equal(fs.existsSync(path.join(artifacts, 'SHA256SUMS')), false);
 });

@@ -1,0 +1,120 @@
+name: Build and verify a desktop installer
+
+on:
+  workflow_call:
+    inputs:
+      revision:
+        type: string
+        required: true
+      target:
+        type: string
+        required: true
+      tag:
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Build ${{ inputs.target }}
+    runs-on: ${{ inputs.target == 'x86_64-pc-windows-msvc' && 'windows-2022' || 'macos-15' }}
+    timeout-minutes: 60
+    env:
+      BUNDLE: ${{ inputs.target == 'x86_64-pc-windows-msvc' && 'nsis' || 'dmg' }}
+      EXTENSION: ${{ inputs.target == 'x86_64-pc-windows-msvc' && '.exe' || '.dmg' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.revision }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ inputs.target }}
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ inputs.target }}
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Restore Windows speech libraries cache
+        if: runner.os == 'Windows'
+        id: windows-speech-cache
+        uses: actions/cache/restore@v4
+        timeout-minutes: 5
+        continue-on-error: true
+        with:
+          path: ${{ runner.tool_cache }}/my-translator/sherpa-onnx/win-x64
+          key: sherpa-onnx-1.13.3-Windows-x64-MD-${{ hashFiles('scripts/prepare-windows-x64.ps1', 'scripts/prepare-windows-speech.mjs') }}
+
+      - name: Prepare Windows x64 speech libraries
+        if: runner.os == 'Windows'
+        timeout-minutes: 25
+        shell: pwsh
+        env:
+          SHERPA_ONNX_CACHE_DIR: ${{ runner.tool_cache }}/my-translator/sherpa-onnx/win-x64
+        run: ./scripts/prepare-windows-x64.ps1
+
+      - name: Save Windows speech libraries cache
+        if: runner.os == 'Windows' && steps.windows-speech-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        timeout-minutes: 5
+        continue-on-error: true
+        with:
+          path: ${{ runner.tool_cache }}/my-translator/sherpa-onnx/win-x64
+          key: sherpa-onnx-1.13.3-Windows-x64-MD-${{ hashFiles('scripts/prepare-windows-x64.ps1', 'scripts/prepare-windows-speech.mjs') }}
+
+      - name: Test translation sessions and settings
+        run: npm test
+
+      - name: Test native protocol and audio routing
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --lib --target ${{ inputs.target }}
+
+      - name: Build installer
+        run: npm run tauri -- build --target ${{ inputs.target }} --bundles ${{ env.BUNDLE }}
+
+      - name: Verify executable architecture and release version
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: node scripts/verify-release.mjs ${{ inputs.target }}
+
+      - name: Check side-by-side Windows installation and uninstall
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          TEST_RUNNER: ${{ runner.environment }}
+        run: ./tests/windows-coexistence.ps1
+
+      - name: Upload installer for the release job
+        if: inputs.tag != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ inputs.target }}
+          if-no-files-found: error
+          path: src-tauri/target/${{ inputs.target }}/release/bundle/${{ env.BUNDLE }}/*${{ env.EXTENSION }}
+
+      - name: Prepare Windows installer and SHA256SUMS
+        if: inputs.tag == ''
+        run: node .github/scripts/prepare-installers.mjs --windows-only
+
+      - name: Upload Windows installer and SHA256SUMS
+        if: inputs.tag == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyTranslatorStudio-Windows-x64
+          if-no-files-found: error
+          path: artifacts/

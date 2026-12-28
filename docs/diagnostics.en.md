@@ -2,12 +2,14 @@
 
 [中文](diagnostics.md) · [English](diagnostics.en.md) · [Documentation](README.en.md)
 
-Open **设置 → 关于 → 诊断日志 → 打开日志目录** (Settings → About → Diagnostic logs → Open log folder). The app opens Explorer on Windows or Finder on macOS and displays the actual directory for copying.
+Open **设置 → 关于与更新 → 诊断日志 → 打开日志目录** (Settings → About and Updates → Diagnostic logs → Open log folder). The app opens Explorer on Windows or Finder on macOS and displays the actual directory for copying.
 
-Logs live in the application's data directory:
+Studio stores logs separately. Importing settings leaves older logs in the original `com.personal.translator` directory. For Studio issues, use the directory for your platform below.
 
-- Windows: `%APPDATA%\com.personal.translator\logs`
-- macOS: `~/Library/Application Support/com.personal.translator/logs`
+| Platform | Default Studio log directory |
+| --- | --- |
+| Windows | `%APPDATA%\com.personal.translator.studio\logs` |
+| macOS | `~/Library/Application Support/com.personal.translator.studio/logs` |
 
 Files use the computer's local date, such as `translator-2026-11-17.log`; timestamps include the local time zone. The app retains **today and the previous six dates**. Cleanup runs at startup, on the first write of a new day, when opening the folder, and hourly while the app is running. After the app has been closed, the next launch catches up.
 

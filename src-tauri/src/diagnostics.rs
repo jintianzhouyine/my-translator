@@ -166,8 +166,11 @@ fn write_entry(entry: DiagnosticEntry, state: Option<&SettingsState>) -> Result<
         // Release the settings lock before the writer performs filesystem I/O.
         let settings = state
             .filter(|_| entry.detail.is_some())
-            .and_then(|s| s.0.lock().ok());
-        format_entry(&entry, settings.as_deref())?
+            .and_then(|s| s.current.lock().ok());
+        format_entry(
+            &entry,
+            settings.as_deref().and_then(|value| value.as_ref().ok()),
+        )?
     };
     let now = Local::now();
     let earliest = (now.date_naive() - Days::new(6))

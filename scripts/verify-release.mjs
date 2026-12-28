@@ -5,7 +5,7 @@ import path from 'node:path';
 const target = process.argv[2];
 assert.ok(['aarch64-apple-darwin', 'x86_64-pc-windows-msvc'].includes(target), 'Unexpected build target');
 const windows = target.endsWith('windows-msvc');
-const binary = path.join('src-tauri', 'target', target, 'release', `my-translator${windows ? '.exe' : ''}`);
+const binary = path.join('src-tauri', 'target', target, 'release', `my-translator-studio${windows ? '.exe' : ''}`);
 const data = fs.readFileSync(binary);
 if (windows) {
     assert.ok(data.length >= 0x40, 'Truncated Windows executable header');

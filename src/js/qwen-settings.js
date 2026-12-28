@@ -35,13 +35,17 @@ export function formatQwenGlossary(phrases) {
     return Object.entries(phrases).map(([source, target]) => `${source} = ${target}`).join('\n');
 }
 
-/** Shared validation for saved settings and the form, before opening a paid session. */
-export function validateQwenSettings(settings) {
+function validateWorkspace(settings) {
     if (!REGIONS.has(settings.qwen_region)) throw new Error('请选择 Qwen 服务地域（北京或新加坡）。');
     const workspace = settings.qwen_workspace_id?.trim() || '';
     if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(workspace)) {
         throw new Error('请填写有效的百炼业务空间 ID（字母、数字或连字符），不要填写网址。');
     }
+}
+
+/** Shared validation for saved settings and the form, before opening a paid session. */
+export function validateQwenSettings(settings) {
+    validateWorkspace(settings);
     if (!QWEN_LANG_CODES.has(settings.qwen_my_language)) throw new Error('请选择 Qwen 支持的字幕语言。');
     if (settings.qwen_duplex_enabled !== false) {
         if (!QWEN_SPEECH_LANG_CODES.has(settings.qwen_peer_language)) {
@@ -114,12 +118,18 @@ export class QwenSettingsUI {
         const values = {
             'input-qwen-workspace': settings.qwen_workspace_id ?? '',
             'select-qwen-region': settings.qwen_region ?? 'cn-beijing',
-            'input-qwen-glossary-outbound': formatQwenGlossary(settings.qwen_glossary_outbound),
-            'input-qwen-glossary-inbound': formatQwenGlossary(settings.qwen_glossary_inbound),
         };
         for (const [id, value] of Object.entries(values)) {
             const element = this._element(id);
             if (element) element.value = value;
+        }
+        this._savedGlossaries = {};
+        for (const direction of ['outbound', 'inbound']) {
+            const input = this._element(`input-qwen-glossary-${direction}`);
+            if (!input) continue;
+            const terms = settings[`qwen_glossary_${direction}`] ?? {};
+            input.value = formatQwenGlossary(terms);
+            this._savedGlossaries[direction] = { terms, text: input.value };
         }
         this._element('check-qwen-duplex').checked = settings.qwen_duplex_enabled !== false;
         const manage = this._element('check-qwen-manage-system-devices');
@@ -134,11 +144,13 @@ export class QwenSettingsUI {
         this._updateDuplexUI();
     }
 
-    setVisible(active) {
+    setVisible(active, { fileOnly = false } = {}) {
         if (!active) this.glossaryImporter.reset();
+        this._fileOnly = active && fileOnly;
+        this._updateDuplexUI();
         const panel = this._element('section-qwen-options');
         if (panel) panel.style.display = active ? '' : 'none';
-        if (active && !this._hasRequestedDevices) {
+        if (active && !fileOnly && !this._hasRequestedDevices) {
             this.refreshDevices().catch(error => this.onError(error.message));
         }
     }
@@ -146,7 +158,8 @@ export class QwenSettingsUI {
     _updateDuplexUI() {
         const duplex = this._element('check-qwen-duplex')?.checked !== false;
         for (const element of this.document.querySelectorAll('[data-qwen-duplex-field]')) {
-            element.style.display = duplex ? '' : 'none';
+            const fileGlossary = this._fileOnly && element.querySelector('#input-qwen-glossary-outbound');
+            element.style.display = duplex || fileGlossary ? '' : 'none';
         }
         const hint = this._element('qwen-direction-hint');
         if (hint) hint.textContent = duplex
@@ -209,11 +222,27 @@ export class QwenSettingsUI {
             : 'macOS 自动采集会议声音。此处选择耳机或扬声器，供结束通话时恢复播放设备；采集不受此选项影响。';
     }
 
-    read({ validateConnection = true } = {}) {
+    _readGlossary(direction, label) {
+        const text = this._element(`input-qwen-glossary-${direction}`)?.value ?? '';
+        const saved = this._savedGlossaries?.[direction];
+        // Unedited legacy keys may contain characters the textarea syntax cannot represent.
+        if (saved?.text === text) return saved.terms;
+        return parseQwenGlossary(text, label);
+    }
+
+    read({ validateConnection = true, fileOnly = false } = {}) {
         const value = id => this._element(id)?.value ?? '';
         const settings = {
             qwen_workspace_id: value('input-qwen-workspace').trim(),
             qwen_region: value('select-qwen-region'),
+            qwen_glossary_outbound: this._readGlossary('outbound', '发给对方的词典'),
+            qwen_glossary_inbound: this._readGlossary('inbound', '本机字幕词典'),
+        };
+        if (fileOnly) {
+            if (validateConnection) validateWorkspace(settings);
+            return settings;
+        }
+        Object.assign(settings, {
             qwen_duplex_enabled: this._element('check-qwen-duplex')?.checked !== false,
             qwen_manage_system_devices: this._element('check-qwen-manage-system-devices')?.checked !== false,
             qwen_my_language: value('select-qwen-my-language'),
@@ -222,9 +251,7 @@ export class QwenSettingsUI {
             // macOS uses this only to restore playback; capture remains system-wide.
             qwen_system_device: value('select-qwen-system-device'),
             qwen_output_device: value('select-qwen-output-device'),
-            qwen_glossary_outbound: parseQwenGlossary(value('input-qwen-glossary-outbound'), '发给对方的词典'),
-            qwen_glossary_inbound: parseQwenGlossary(value('input-qwen-glossary-inbound'), '本机字幕词典'),
-        };
+        });
         if (validateConnection) {
             validateQwenSettings(settings);
             if (this.devices && settings.qwen_system_device &&

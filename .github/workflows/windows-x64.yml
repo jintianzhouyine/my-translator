@@ -1,0 +1,14 @@
+name: Build Windows x64 (no release)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    uses: ./.github/workflows/build-installer.yml
+    with:
+      revision: ${{ github.sha }}
+      target: x86_64-pc-windows-msvc

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 530 128" fill="none">
+  <defs>
+    <linearGradient id="ink">
+      <stop stop-color="#99b4ff" stop-opacity="0"/>
+      <stop offset=".26" stop-color="#648eff"/>
+      <stop offset=".5" stop-color="#5052fa"/>
+      <stop offset=".74" stop-color="#9562f9"/>
+      <stop offset="1" stop-color="#c09aff" stop-opacity="0"/>
+    </linearGradient>
+    <path id="thread" d="M0 65C80 65 81 24 135 67S203 123 266 65 337 6 390 62 454 64 530 64"/>
+    <path id="echo" d="M0 65C90 65 95 97 137 60S195 8 266 65 340 106 391 65 455 65 530 65"/>
+    <g id="ribbon" stroke="url(#ink)" stroke-width="1.25">
+      <use href="#thread"/>
+      <use href="#thread" transform="translate(-4 5) scale(1.01 .92)"/>
+      <use href="#thread" transform="translate(-8 10) scale(1.02 .84)"/>
+      <use href="#thread" transform="translate(-12 15) scale(1.03 .76)"/>
+      <use href="#thread" transform="translate(-16 20) scale(1.04 .68)"/>
+      <use href="#thread" transform="translate(-20 25) scale(1.05 .60)"/>
+      <use href="#thread" transform="translate(-24 30) scale(1.06 .52)"/>
+      <use href="#thread" transform="translate(-28 35) scale(1.07 .44)"/>
+      <use href="#thread" transform="translate(-32 40) scale(1.08 .36)"/>
+    </g>
+  </defs>
+  <use href="#ribbon" opacity=".57"/>
+  <use href="#ribbon" transform="translate(530 128) scale(-1 -1)" opacity=".42"/>
+  <g stroke="url(#ink)" stroke-width="1.1" opacity=".6">
+    <use href="#echo"/>
+    <use href="#echo" transform="translate(3 -6) scale(1 1.09)"/>
+    <use href="#echo" transform="translate(6 -12) scale(1 1.18)"/>
+    <use href="#echo" transform="translate(9 -18) scale(1 1.27)"/>
+    <use href="#echo" transform="translate(12 -24) scale(1 1.36)"/>
+  </g>
+  <g fill="#8f94fb"><circle cx="131" cy="34" r="2.4"/><circle cx="364" cy="108" r="2"/><circle cx="420" cy="30" r="2.3"/></g>
+  <g stroke="#adbcff" stroke-width="2" stroke-linecap="round"><path d="M170 13h8m-4-4v8m187 0h6m-3-3v6M89 95h6m-3-3v6"/></g>
+</svg>

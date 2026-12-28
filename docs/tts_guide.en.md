@@ -26,16 +26,16 @@ There are seven providers in the current settings:
 
 The local implementation runs Piper (VITS) models through sherpa-onnx, including local phonemization. Synthesis does not upload text, need an API key or require a dedicated GPU. Downloading a voice initially needs internet access. Actual latency and memory use depend on the CPU, model, text length and concurrent workloads.
 
-1. Open **设置 → 语音朗读** (Settings → TTS) and choose **本地离线朗读** (Local offline).
+1. Open **设置 → 语音朗读** (Settings → TTS) and choose **本地离线朗读** (Local offline) under **朗读服务** (Provider).
 2. Filter voices by language. The built-in catalog currently offers Vietnamese and English models, not Chinese models. Selecting local TTS does not mean every translation target language is supported.
-3. Click the download button beside a voice. On the first download, choose the default application location or a custom folder.
-4. Select the installed voice, save settings, then enable translation narration or play text from the **文本朗读** (Text-to-Speech) page.
+3. Check **模型文件夹** (Model folder), then click **下载** (Download) beside a voice. Downloads go directly to the selected folder.
+4. Select the installed voice, click **保存并关闭** (Save & Close), then enable narration or play text from **文本朗读** (Text-to-Speech).
 
-Voice management:
+MyTranslator Studio uses `%APPDATA%\com.personal.translator.studio\piper-models` on Windows and `~/Library/Application Support/com.personal.translator.studio/piper-models` on macOS by default. Settings import leaves voice files in place. If you used the previous default folder, download the models again in Studio. A custom folder stays selected. Deleting a model from a shared folder affects both versions.
 
 - Downloads show progress and are verified with SHA-256. Models are typically tens of MiB; see the list for sizes.
 - Deleting a voice removes its files from disk and frees space.
-- The folder button changes the model location. Existing models are not moved automatically, and voices in the old folder are not listed in the new location.
+- **更改存储位置** (Change location) and **恢复默认存储位置** (Restore default) switch folders without moving existing models.
 - Installed voices work entirely offline. The catalog includes Vietnamese VAIS1000, 25 hours and custom Vietnamese voices, plus English Ryan and Lessac. The current list and download availability in the app are authoritative.
 
 ## Edge TTS and Microsoft v2
@@ -69,10 +69,10 @@ The current integration selects voices. It does not include an in-app workflow f
 
 ## Using TTS
 
-- **Live translation narration:** click the TTS/narration button in the live view or press `⌘ T` (the corresponding Ctrl shortcut on Windows). It is off at each launch; enable it when needed. New translations are read aloud when enabled.
+- Click **朗读** (Narrate) on the live page or press `⌘ T` (`Ctrl+T` on Windows) to read new translations aloud. Narration is off at each launch.
 - **Supported engines:** one-way Soniox and local MLX translation can use separate TTS. Traditional two-way translation disables the button to avoid recapturing speech repeatedly.
-- **Qwen and OpenAI Realtime:** the separate TTS button does not apply. Qwen generates outgoing speech natively, controlled by **译音** (Translation audio) at the top right. Selecting Piper does not switch Qwen's output to local synthesis.
-- **Reading text:** open **文本朗读** (Text-to-Speech), type or paste text, then play, pause or stop using the selected provider. Long text is synthesized in parts; failed parts show errors. This playback path is separate from live capture.
+- **Qwen and OpenAI Realtime:** the separate TTS button does not apply. Qwen generates outgoing speech natively, controlled by **译音** (Translation audio) under **发给对方** (Send to other participant). Selecting Piper does not switch Qwen's output to local synthesis.
+- Open **文本朗读** (Text-to-Speech), choose **朗读声音** (Voice), type or paste text, and click **开始朗读** (Start Reading). You can pause or stop playback and switch providers in **朗读设置** (Reading Settings). Long text is synthesized in parts. Failed parts show errors. This playback path is separate from live capture.
 - **Changing providers:** choose and save a provider under **设置 → 语音朗读**. Before using local TTS, confirm that the selected voice is installed.
 
 ## Troubleshooting

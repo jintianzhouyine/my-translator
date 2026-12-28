@@ -26,7 +26,9 @@ import { Reader } from './reader.js';
 import { updater, getAppVersion } from './updater.js';
 import { PROJECT_URL, PROJECT_ISSUES_URL, openProjectUrl } from './project-links.js';
 import { sessionStore } from './session-store.js';
-import { QWEN_LANGS } from './qwen-langs.js';
+import {
+    ENGINES, liveDirection, OPENAI_TARGETS, LOCAL_SOURCES, bindLanguages, SessionClock,
+} from './live-workspace.js';
 import { QwenSettingsUI } from './qwen-settings.js';
 import { validateQwenCall } from './qwen-call.js';
 import { QwenAudioControls, isQwenMixSetting } from './qwen-audio-controls.js';
@@ -35,7 +37,7 @@ import { AudioFileUI } from './audio-file-ui.js';
 import { createNativeAudioSource } from './audio-file-native.js';
 import { languageName, genderName, voiceDisplayName } from './locale.js';
 import {
-    initShell, setActivity, getActivity, setLiveBadge, bindMenu, initWindowModes,
+    initShell, getActivity, setLiveBadge, bindMenu, initWindowModes,
     startAutoHideWatch, stopAutoHideWatch, toggleManualCompact, isAutoHideEnabled, setAutoHideEnabled,
 } from './ui-shell.js';
 
@@ -72,6 +74,7 @@ class App {
         this.ttsEnabled = false;  // TTS runtime toggle
         this.isPinned = true;     // Always-on-top state
         this.isCompact = false;   // Compact mode (hide control bar)
+        this._navigationVersion = 0;
         this._closing = false;    // Guard so the exit flush runs exactly once
         this.diagnostics = null;
         this._activeToast = null;
@@ -170,13 +173,13 @@ class App {
         this._initAboutTab();
         this._checkForUpdates();
 
-        // Restore the saved engine on the home screen before the first Settings visit.
+        // Prime the engine-specific controls for their first Settings visit.
         this._updateModeUI(settingsManager.get().translation_mode || 'soniox');
 
         // Show engine picker on first launch
         this._maybeShowEnginePicker();
 
-        console.log('🌐 My Translator v0.7.1 initialized');
+        this._updateStartButton();
     }
 
     async _checkPlatformSupport() {
@@ -188,8 +191,7 @@ class App {
             const arch = await invoke('get_platform_info');
             const info = JSON.parse(arch);
             this._platformOs = info.os; // 'macos' | 'windows' | 'linux'
-            this.isAppleSilicon = info.is_arm_hardware === true
-                || (info.os === 'macos' && info.arch === 'aarch64');
+            this.isAppleSilicon = info.os === 'macos' && (info.is_arm_hardware === true || info.arch === 'aarch64');
         } catch {
             // Fallback: check via navigator
             this._platformOs = navigator.userAgent.includes('Mac OS X') ? 'macos'
@@ -215,12 +217,9 @@ class App {
                 localOption.textContent += reason;
             }
 
-            // Force soniox mode if user had local selected
-            const settings = settingsManager.get();
-            if (settings.translation_mode === 'local') {
-                settings.translation_mode = 'soniox';
-                settingsManager.save(settings);
-            }
+            // A copied profile is never rewritten merely by launching Studio.
+            const button = document.querySelector('[data-engine-class="local"]');
+            if (button) button.hidden = true;
         }
     }
 
@@ -253,6 +252,10 @@ class App {
         });
 
         // Session search box (debounced)
+        document.getElementById('read-input').addEventListener('input', event => {
+            const count = Array.from(event.target.value).length;
+            document.getElementById('read-count').textContent = count.toLocaleString() + ' 字符';
+        });
         const searchInput = document.getElementById('input-session-search');
         if (searchInput) {
             let t;
@@ -294,7 +297,29 @@ class App {
             await this.appWindow.close();
         });
 
-        // (Minimize button removed from toolbar — ⌘M / window menu still work)
+        document.getElementById('btn-minimize').addEventListener('click', () => this.appWindow.minimize());
+        if (this._platformOs !== 'macos') {
+            document.querySelectorAll('.shortcut-table kbd').forEach(key => {
+                key.textContent = key.textContent.replace('⌘', 'Ctrl + ').replace('↩', 'Enter');
+            });
+        }
+        this._clock = new SessionClock(document.getElementById('live-duration'));
+        document.getElementById('btn-show-tools').addEventListener('click', () => this._toggleCompact());
+        const openTranslation = () => this._showView('settings');
+        for (const id of ['btn-engine-settings', 'btn-call-devices', 'engine-picker']) {
+            document.getElementById(id).addEventListener('click', openTranslation);
+        }
+        document.getElementById('btn-display-settings').addEventListener('click', () => {
+            this._moreMenu.close();
+            this._showView('settings', 'tab-display');
+        });
+        this._engineMenu = bindMenu('btn-engine', 'engine-options');
+        this._languageMenu = bindMenu('btn-languages', 'language-options');
+        bindLanguages({
+            getSettings: () => settingsManager.get(),
+            menu: this._languageMenu, openSettings: openTranslation,
+            apply: patch => this._saveQuickSettings(patch, '语言'),
+        });
 
         // Pin/Unpin button
         document.getElementById('btn-pin').addEventListener('click', () => {
@@ -306,14 +331,9 @@ class App {
             this._toggleCompact();
         });
 
-        // View mode toggle (dual panel)
-        document.getElementById('btn-view-mode').addEventListener('click', () => {
-            this._toggleViewMode();
-        });
-
-        document.getElementById('btn-bilingual-subtitles')?.addEventListener('click', () => {
-            void this._setShowOriginal(settingsManager.get().show_original === false);
-        });
+        for (const [id, mode] of [['btn-bilingual-subtitles', 'single'], ['btn-translation-only', 'translation'], ['btn-view-mode', 'dual']]) {
+            document.getElementById(id).addEventListener('click', () => this._chooseSubtitleMode(mode));
+        }
         document.getElementById('check-show-original')?.addEventListener('change', (event) => {
             void this._setShowOriginal(event.target.checked);
         });
@@ -333,42 +353,10 @@ class App {
             });
         });
 
-        // Start/Stop button
-        document.getElementById('btn-start').addEventListener('click', async () => {
-            if (this._interruptLiveResume()) return;
-            if (this.isStarting && this.translationMode !== 'qwen') return;
-            if (this._pausePromise) return;
-            try {
-                if (this.isRunning) {
-                    await this.stopSession();
-                } else {
-                    this.isStarting = true;
-                    await this.start();
-                }
-            } catch (err) {
-                console.error('[App] Start/Stop error:', err);
-                this._showToast(`错误：${err}`, 'error');
-                this.isRunning = false;
-                this._updateStartButton();
-                this._updateStatus('error');
-                this.transcriptUI.clear();
-                this.transcriptUI.showPlaceholder();
-            } finally {
-                this.isStarting = false;
-            }
-        });
-
-        // Pause button — stop capture + persist, but keep the same session file.
-        // Only reachable while running (disabled otherwise); next Start appends a
-        // new chunk to the same file rather than starting a fresh one.
-        document.getElementById('btn-pause')?.addEventListener('click', async () => {
-            if ((this.isStarting && this.translationMode !== 'qwen') || !this.isRunning) return;
-            try {
-                await this.pause();
-            } catch (err) {
-                console.error('[App] Pause error:', err);
-                this._showToast(`错误：${err}`, 'error');
-            }
+        document.getElementById('btn-start').addEventListener('click', () => this._toggleLive());
+        document.getElementById('btn-end').addEventListener('click', () => this._toggleLive(true));
+        document.getElementById('btn-pause').addEventListener('click', () => {
+            if (this.isRunning) this.pause().catch(err => this._showToast(String(err), 'error'));
         });
 
         // Source buttons
@@ -380,16 +368,17 @@ class App {
         // Clear button — clears display only (auto-save happens on stop)
         document.getElementById('btn-clear').addEventListener('click', async () => {
             this.transcriptUI.clear();
-            this.transcriptUI.showPlaceholder();
-            this.recordingStartTime = null;
+            if (this.isRunning) this.transcriptUI.showListening();
         });
 
         // Copy transcript button
         document.getElementById('btn-copy').addEventListener('click', async () => {
             const text = this.transcriptUI.getPlainText();
             if (text) {
-                await navigator.clipboard.writeText(text);
-                this._showToast('已复制到剪贴板', 'success');
+                try {
+                    await navigator.clipboard.writeText(text);
+                    this._showToast('已复制到剪贴板', 'success');
+                } catch { this._showToast('无法访问剪贴板，请选择字幕后手动复制。', 'error'); }
             } else {
                 this._showToast('没有可复制的内容', 'info');
             }
@@ -406,17 +395,6 @@ class App {
 
         // Settings form elements
         this._bindSettingsForm();
-
-        // Manual drag for settings view
-        // data-tauri-drag-region doesn't work well when parent contains buttons
-        // Using Tauri's recommended appWindow.startDragging() approach instead
-        document.getElementById('settings-view')?.addEventListener('mousedown', (e) => {
-            const interactive = e.target.closest('button, input, select, label, a, textarea, .settings-section, .settings-actions');
-            if (!interactive && e.buttons === 1) {
-                e.preventDefault();
-                this.appWindow.startDragging();
-            }
-        });
 
         // Toggle API key visibility
         document.getElementById('btn-toggle-key').addEventListener('click', () => {
@@ -457,23 +435,10 @@ class App {
             this._updateModeUI(e.target.value);
         });
 
-        // Welcome-screen engine cards: pick a class (standard / openai),
-        // remember it, hide the picker, sync the rest of the UI.
-        document.querySelectorAll('#engine-picker .engine-card').forEach(card => {
-            card.addEventListener('click', () => {
-                this._selectEngineClass(card.dataset.engineClass);
-            });
-        });
-
-        // Toolbar engine pill: same switch, available any time the session isn't
-        // running. While running, the pill is locked (visual feedback only).
-        document.querySelectorAll('#engine-pill .engine-pill-btn').forEach(btn => {
-            btn.addEventListener('click', () => {
-                if (this.isRunning || this.isStarting) {
-                    this._showToast('请先暂停翻译，再切换引擎', 'error');
-                    return;
-                }
-                this._selectEngineClass(btn.dataset.engineClass);
+        document.querySelectorAll('#engine-pill .engine-pill-btn').forEach(button => {
+            button.addEventListener('click', () => {
+                this._engineMenu.close();
+                this._selectEngineClass(button.dataset.engineClass);
             });
         });
 
@@ -486,12 +451,6 @@ class App {
         document.getElementById('link-soniox').addEventListener('click', (e) => {
             e.preventDefault();
             window.__TAURI__.opener.openUrl('https://console.soniox.com/signup/');
-        });
-
-        // ElevenLabs link
-        document.getElementById('link-elevenlabs')?.addEventListener('click', (e) => {
-            e.preventDefault();
-            window.__TAURI__.opener.openUrl('https://elevenlabs.io/app/sign-up');
         });
 
         // Save settings — both top and bottom buttons
@@ -535,29 +494,13 @@ class App {
             input.type = input.type === 'password' ? 'text' : 'password';
         });
 
-        // Settings wizard navigation: home cards open detail screens, back rows return home
-        document.querySelectorAll('.settings-card, .settings-back-row').forEach(el => {
-            el.addEventListener('click', () => {
-                if (el.classList.contains('disabled')) return;
-                this._showSettingsScreen(el.dataset.screen);
-            });
-        });
-
-        // TTS enable/disable toggle in settings — show/hide detail
-        document.getElementById('check-tts-enabled')?.addEventListener('change', (e) => {
-            const detail = document.getElementById('tts-settings-detail');
-            if (detail) detail.style.display = e.target.checked ? '' : 'none';
+        document.querySelectorAll('.settings-card').forEach(button => {
+            button.addEventListener('click', () => this._showSettingsScreen(button.dataset.screen));
         });
 
         // TTS provider toggle — show/hide relevant settings panels
         document.getElementById('select-tts-provider')?.addEventListener('change', (e) => {
             this._updateTTSProviderUI(e.target.value);
-        });
-
-        // TTS speed slider — show value
-        document.getElementById('range-tts-speed')?.addEventListener('input', (e) => {
-            const label = document.getElementById('tts-speed-value');
-            if (label) label.textContent = e.target.value + 'x';
         });
 
         // Edge TTS speed slider
@@ -687,485 +630,433 @@ class App {
 
     // ─── Keyboard Shortcuts ─────────────────────────────────
 
+    async _toggleLive(endPaused = false) {
+        if (this._interruptLiveResume()) return;
+        if (this._isEnding || this._pausePromise || this._sourceSwitching || this._engineSwitchPromise
+            || this._quickSave || this._closing || (this.isStarting && !this.isRunning)) return;
+        const ending = this.isRunning || endPaused;
+        try {
+            if (ending) {
+                this._isEnding = true;
+                this._updateStartButton();
+                await this.stopSession();
+            } else {
+                this.isStarting = true;
+                await this.start();
+            }
+        } catch (error) {
+            if (this.isRunning) await this.pause().catch(() => {});
+            this._showToast(String(error.message || error), 'error');
+            this._updateStatus('error');
+        } finally {
+            if (ending) this._isEnding = false;
+            else this.isStarting = false;
+            this._updateStartButton();
+        }
+    }
+
     _bindKeyboardShortcuts() {
-        document.addEventListener('keydown', (e) => {
-            // Ignore when typing in input fields (SELECT: keep native typeahead)
-            if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') {
+        document.addEventListener('keydown', e => {
+            if (e.isComposing || e.repeat || document.querySelector('dialog[open]')) return;
+            const visible = id => document.getElementById(id)?.style.display === '';
+            const settingsOpen = !!document.querySelector('#settings-view.active');
+            if (document.getElementById('setup-modal')?.style.display === 'flex') return;
+            if (visible('shortcut-sheet')) {
+                if (e.key === 'Escape') this._toggleShortcutSheet(false);
                 return;
             }
-
-            // Cmd/Ctrl + Enter: Start/Stop
-            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                if (getActivity() !== 'live') return;
-                e.preventDefault();
-                if (this._interruptLiveResume()) return;
-                if ((this.isStarting && this.translationMode !== 'qwen') || this._pausePromise) return;
-                (async () => {
-                    try {
-                        if (this.isRunning) {
-                            await this.stopSession();
-                        } else {
-                            this.isStarting = true;
-                            await this.start();
-                        }
-                    } catch (err) {
-                        console.error('[App] Keyboard start/stop error:', err);
-                        this._showToast(`错误：${err}`, 'error');
-                        this.isRunning = false;
-                        this.transcriptUI.clearProvisional({ resetPending: true });
-                        this._updateStartButton();
-                        this._updateStatus('error');
-                    } finally {
-                        this.isStarting = false;
-                    }
-                })();
-            }
-
-            // Escape: Go back to overlay / close settings
             if (e.key === 'Escape') {
-                e.preventDefault();
-                // Shortcut sheet closes first if open
-                const sheet = document.getElementById('shortcut-sheet');
-                if (sheet && sheet.style.display !== 'none') {
-                    this._toggleShortcutSheet?.(false);
-                    return;
-                }
-                const settingsVisible = document.getElementById('settings-view').classList.contains('active');
-                if (settingsVisible) {
-                    this._showView('overlay');
-                }
+                if (settingsOpen) this._showView('overlay');
+                else if (this.isCompact) this._toggleCompact();
+                return;
             }
-
-            // "?": shortcut cheat-sheet (guarded above from input/textarea)
+            if (settingsOpen || ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
             if (e.key === '?' && !e.metaKey && !e.ctrlKey) {
                 e.preventDefault();
-                this._toggleShortcutSheet?.(true);
+                this._toggleShortcutSheet(true);
+                return;
             }
-
-            // Cmd/Ctrl + ,: Open settings
-            if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+            if (!e.metaKey && !e.ctrlKey) return;
+            const key = e.key.toLowerCase();
+            const actions = {
+                ',': () => this._showView('settings'),
+                m: () => this.appWindow.minimize(),
+                p: () => this._togglePin(),
+            };
+            if (getActivity() === 'live') Object.assign(actions, {
+                enter: () => this._toggleLive(),
+                '1': () => this._setSource('system'),
+                '2': () => this._setSource('microphone'),
+                '3': () => this._setSource('both'),
+                t: () => this._toggleTTS(),
+                d: () => this._toggleCompact(),
+            });
+            if (Object.hasOwn(actions, key)) {
                 e.preventDefault();
-                this._showView('settings');
-            }
-
-            // Cmd/Ctrl + 1: Switch to System Audio
-            if ((e.metaKey || e.ctrlKey) && e.key === '1') {
-                e.preventDefault();
-                this._setSource('system');
-            }
-
-            // Cmd/Ctrl + 2: Switch to Microphone
-            if ((e.metaKey || e.ctrlKey) && e.key === '2') {
-                e.preventDefault();
-                this._setSource('microphone');
-            }
-
-            // Cmd/Ctrl + 3: Switch to Both
-            if ((e.metaKey || e.ctrlKey) && e.key === '3') {
-                e.preventDefault();
-                this._setSource('both');
-            }
-
-            // Cmd/Ctrl + T: Toggle TTS
-            if ((e.metaKey || e.ctrlKey) && e.key === 't') {
-                e.preventDefault();
-                this._toggleTTS();
-            }
-
-            // Cmd/Ctrl + M: Minimize
-            if ((e.metaKey || e.ctrlKey) && e.key === 'm') {
-                e.preventDefault();
-                this._saveWindowPosition();
-                this.appWindow.minimize();
-            }
-
-            // Cmd/Ctrl + P: Toggle Pin
-            if ((e.metaKey || e.ctrlKey) && e.key === 'p') {
-                e.preventDefault();
-                this._togglePin();
-            }
-
-            // Cmd/Ctrl + D: Toggle Compact
-            if ((e.metaKey || e.ctrlKey) && e.key === 'd') {
-                e.preventDefault();
-                this._toggleCompact();
+                actions[key]();
             }
         });
     }
 
-    // ─── Views ──────────────────────────────────────────────
-
-    _showView(view) {
-        if (view === 'settings') {
+    _showView(view, screen = 'tab-translation') {
+        if (this._savingSettings) return;
+        if (view === 'settings' && (this._engineSwitchPromise || this._quickSave || this._sourceSwitching)) {
+            this._showToast('正在保存翻译设置，请稍等。', 'info');
+            return;
+        }
+        this._navigationVersion++;
+        const settings = view === 'settings';
+        const settingsView = document.getElementById('settings-view');
+        if (settings) {
             this._interruptLiveResume();
             this.audioFileUI?.onLeave();
+            this._languageMenu?.close();
+            this._engineMenu?.close();
+            this._moreMenu?.close();
+            if (getActivity() === 'read') this._stopRead();
+        } else {
+            this.qwenSettingsUI?.glossaryImporter?.reset();
         }
-        if (view !== 'settings') this.qwenSettingsUI?.glossaryImporter?.reset();
-        document.getElementById('overlay-view').classList.toggle('active', view === 'overlay');
-        document.getElementById('settings-view').classList.toggle('active', view === 'settings');
-
-        if (view === 'settings') {
+        document.getElementById('overlay-view').classList.toggle('active', !settings);
+        settingsView.classList.toggle('active', settings);
+        this._fileSettings = settings && screen === 'audio-file';
+        settingsView.classList.toggle('file-only', this._fileSettings);
+        if (settings) {
+            document.getElementById('settings-title').textContent = this._fileSettings ? '音频翻译 · 百炼与词典' : '设置';
             this._populateSettingsForm();
-            this._showSettingsScreen('settings-home'); // wizard always opens at home
-        }
-        // Returning to the overlay while in Read mode: a voice/provider may have
-        // changed in Settings — refresh both the capability hint AND the voice
-        // quick-pick (else it keeps the old provider's options + settings key).
-        if (view === 'overlay' && getActivity() === 'read') {
+            if (this._fileSettings) this._updateModeUI('qwen');
+            this._showSettingsScreen(this._fileSettings ? 'tab-translation' : screen);
+        } else if (getActivity() === 'read') {
             this._populateReadQuickPick();
             this._showReadCapabilityHint();
         }
     }
 
-    /** Wizard: show one settings screen (home or a detail) inside the settings view. */
     _showSettingsScreen(id) {
-        if (!id || !document.getElementById(id)) id = 'settings-home';
-        document.querySelectorAll('.settings-tab-content').forEach(c => c.classList.remove('active'));
-        document.getElementById(id).classList.add('active');
-        if (id === 'settings-home') this._updateSettingsCards();
+        document.querySelectorAll('.settings-tab-content').forEach(panel => {
+            panel.classList.toggle('active', panel.id === id);
+        });
+        document.querySelectorAll('.settings-card').forEach(button => {
+            const active = button.dataset.screen === id;
+            button.classList.toggle('active', active);
+            button.setAttribute('aria-current', active ? 'page' : 'false');
+        });
         document.querySelector('.settings-body')?.scrollTo(0, 0);
     }
 
-    /** Wizard: refresh the home cards' status subtitles from current settings. */
-    _updateSettingsCards() {
-        const s = settingsManager.get();
-        const mode = s.translation_mode || 'soniox';
-        const engineNames = { soniox: 'Soniox', local: '本地 MLX', openai: 'OpenAI Realtime', qwen: 'Qwen LiveTranslate' };
-        const keyField = { soniox: 'soniox_api_key', openai: 'openai_api_key', qwen: 'qwen_api_key' };
-        const hasKey = mode === 'local' || !!(s[keyField[mode]] || '').trim();
-        const subT = document.getElementById('card-translation-sub');
-        if (subT) {
-            const languages = mode === 'qwen'
-                ? `${languageName(s.qwen_my_language || 'zh')} ${s.qwen_duplex_enabled !== false ? '↔' : '字幕'} ${s.qwen_duplex_enabled !== false ? languageName(s.qwen_peer_language || 'en') : ''}`
-                : `${languageName(s.source_language)} → ${languageName(s.target_language || 'vi')}`;
-            subT.textContent =
-                `${engineNames[mode] || mode} · ${languages}` +
-                (hasKey ? '' : ' · ⚠️ 尚未填写 API 密钥');
-        }
+    // These controls are committed together. Desktop subtitles and local model management
+    // use their own immediate-save handlers and must not be copied back over newer edits.
+    static settingsInputs = {
+        soniox_api_key: 'input-api-key', openai_api_key: 'input-openai-key',
+        translation_mode: 'select-translation-mode', translation_type: 'select-translation-type',
+        source_language: 'select-source-lang', target_language: 'select-target-lang',
+        language_a: 'select-lang-a', language_b: 'select-lang-b',
+        tts_provider: 'select-tts-provider', tts_voice_id: 'select-tts-voice',
+        elevenlabs_api_key: 'input-elevenlabs-key', edge_tts_voice: 'select-edge-voice',
+        microsoft_v2_voice: 'select-microsoft-voice', google_tts_voice: 'select-google-voice',
+        google_tts_api_key: 'input-google-tts-key', google_free_voice: 'select-google-free-voice',
+        google_free_api_key: 'input-google-free-key', tiktok_voice: 'select-tiktok-voice',
+        tiktok_session_id: 'input-tiktok-session',
+    };
 
-        // The cloud speech engines have their own output controls.
-        const isCloudRealtime = mode === 'openai' || mode === 'qwen';
-        const provNames = {
-            edge: 'Edge TTS', microsoft: 'Microsoft v2', 'google-free': 'Google TTS 免费版',
-            tiktok: 'TikTok TTS', local: '本地离线朗读', google: 'Google Chirp HD', elevenlabs: 'ElevenLabs',
-        };
-        const cardTts = document.getElementById('card-tts');
-        const subTts = document.getElementById('card-tts-sub');
-        if (cardTts) cardTts.classList.toggle('disabled', isCloudRealtime);
-        if (subTts) {
-            if (mode === 'qwen') {
-                subTts.textContent = s.qwen_duplex_enabled !== false
-                    ? 'Qwen 直接生成译音 · 在翻译设置中选择输出设备'
-                    : '当前仅显示对方字幕 · 可在翻译设置中开启双向通话';
-            } else if (isCloudRealtime) {
-                subTts.textContent = `不可用 — ${engineNames[mode]} 当前仅输出字幕`;
-            } else {
-                const prov = s.tts_provider || 'edge';
-                const voice = prov === 'local' && s.local_tts_voice ? ` · ${s.local_tts_voice}` : '';
-                subTts.textContent = `${provNames[prov] || prov}${voice}`;
-            }
-        }
-    }
-
-    // ─── Settings Form ─────────────────────────────────────
+    static settingsSliders = {
+        endpoint_delay: 'endpoint-delay', overlay_opacity: 'opacity', font_size: 'font-size',
+        max_lines: 'max-lines', edge_tts_speed: 'edge-speed', google_tts_speed: 'google-speed',
+        microsoft_v2_speed: 'microsoft-speed', google_free_speed: 'google-free-speed',
+        tiktok_speed: 'tiktok-speed', local_tts_speed: 'local-speed',
+    };
 
     _populateSettingsForm() {
         const s = settingsManager.get();
         const run = this.qwenCall?.run;
-        // Auto-routing changes the system default to the cable. Keep the
-        // already resolved physical devices when editing a live call's form.
+        // The current system default may be the virtual cable while a managed call is active.
         const routedSettings = run?.routeId && !run.closing && run.settings.qwen_manage_system_devices !== false
             ? { ...s, qwen_microphone_device: run.settings.qwen_microphone_device,
                 qwen_system_device: run.settings.qwen_system_device }
             : s;
-        this.qwenSettingsUI?.apply(routedSettings);
+        this.qwenSettingsUI.apply(routedSettings);
 
-        document.getElementById('input-api-key').value = s.soniox_api_key || '';
-        const openaiKeyInput = document.getElementById('input-openai-key');
-        if (openaiKeyInput) openaiKeyInput.value = s.openai_api_key || '';
-        const qwenKeyInput = document.getElementById('input-qwen-key');
-        if (qwenKeyInput) qwenKeyInput.value = s.qwen_api_key || '';
-        document.getElementById('select-source-lang').value = s.source_language || 'auto';
-        document.getElementById('select-target-lang').value = s.target_language || 'vi';
-        document.getElementById('select-translation-mode').value = s.translation_mode || 'soniox';
-        this._updateModeUI(s.translation_mode || 'soniox');
-        this._refreshKeyStatus();
-
-        // Translation type (one-way / two-way)
-        const translationType = s.translation_type || 'one_way';
-        document.getElementById('select-translation-type').value = translationType;
-        this._updateTranslationTypeUI(translationType);
-
-        // Two-way language selects
-        document.getElementById('select-lang-a').value = s.language_a || 'ja';
-        document.getElementById('select-lang-b').value = s.language_b || 'vi';
-
-        // Strict language detection
-        document.getElementById('check-strict-lang').checked = s.language_hints_strict || false;
-
-        // Endpoint delay
-        const endpointDelay = s.endpoint_delay || 3000;
-        const delaySlider = document.getElementById('range-endpoint-delay');
-        if (delaySlider) delaySlider.value = endpointDelay;
-        const delayValue = document.getElementById('endpoint-delay-value');
-        if (delayValue) delayValue.textContent = `${(endpointDelay / 1000).toFixed(1)}s`;
-
-        // Audio source radio
-        const radioValue = s.audio_source || 'system';
-        const radio = document.querySelector(`input[name="audio-source"][value="${radioValue}"]`);
-        if (radio) radio.checked = true;
-
-        // Display
-        const opacityPercent = Math.round((s.overlay_opacity || 0.85) * 100);
-        document.getElementById('range-opacity').value = opacityPercent;
-        document.getElementById('opacity-value').textContent = `${opacityPercent}%`;
-
-        document.getElementById('range-font-size').value = s.font_size || 16;
-        document.getElementById('font-size-value').textContent = `${s.font_size || 16}px`;
-
-        document.getElementById('range-max-lines').value = s.max_lines || 5;
-        document.getElementById('max-lines-value').textContent = s.max_lines || 5;
-
-        document.getElementById('check-show-original').checked = s.show_original !== false;
-
-        // Custom context (rich format)
-        const ctx = s.custom_context;
-        // General context rows
-        const generalList = document.getElementById('context-general-list');
-        if (generalList) {
-            generalList.innerHTML = '';
-            const generalPairs = ctx?.general || [];
-            generalPairs.forEach(g => this._addGeneralRow(g.key, g.value));
-        }
-        // Transcription terms
-        const termsInput = document.getElementById('input-context-terms');
-        if (termsInput) {
-            termsInput.value = (ctx?.terms || []).join('\n');
-        }
-        // Background text
-        const textInput = document.getElementById('input-context-text');
-        if (textInput) {
-            textInput.value = ctx?.text || '';
-        }
-        // Load translation terms as rows
-        const termsList = document.getElementById('translation-terms-list');
-        if (termsList) {
-            termsList.innerHTML = '';
-            const terms = ctx?.translation_terms || [];
-            terms.forEach(t => this._addTermRow(t.source, t.target));
-        }
-
-        // TTS settings
-        document.getElementById('input-elevenlabs-key').value = s.elevenlabs_api_key || '';
-        document.getElementById('select-tts-voice').value = s.tts_voice_id || '21m00Tcm4TlvDq8ikWAM';
-        // Edge TTS settings
-        const edgeVoiceSelect = document.getElementById('select-edge-voice');
-        if (edgeVoiceSelect) edgeVoiceSelect.value = s.edge_tts_voice || 'vi-VN-HoaiMyNeural';
-        const edgeSpeedSlider = document.getElementById('range-edge-speed');
-        const edgeSpeedLabel = document.getElementById('edge-speed-value');
-        const edgeSpeed = s.edge_tts_speed !== undefined ? s.edge_tts_speed : 20;
-        if (edgeSpeedSlider) edgeSpeedSlider.value = edgeSpeed;
-        if (edgeSpeedLabel) edgeSpeedLabel.textContent = (edgeSpeed >= 0 ? '+' : '') + edgeSpeed + '%';
-
-        // Google TTS settings
-        const googleKeyInput = document.getElementById('input-google-tts-key');
-        if (googleKeyInput) googleKeyInput.value = s.google_tts_api_key || '';
-        const googleVoiceSelect = document.getElementById('select-google-voice');
-        if (googleVoiceSelect) googleVoiceSelect.value = s.google_tts_voice || 'vi-VN-Chirp3-HD-Aoede';
-        const googleSpeedSlider = document.getElementById('range-google-speed');
-        const googleSpeedLabel = document.getElementById('google-speed-value');
-        const googleSpeed = s.google_tts_speed || 1.0;
-        if (googleSpeedSlider) googleSpeedSlider.value = googleSpeed;
-        if (googleSpeedLabel) googleSpeedLabel.textContent = googleSpeed + 'x';
-
-        // Microsoft v2 settings (voice populated dynamically in _updateTTSProviderUI)
-        const msVoiceSelect = document.getElementById('select-microsoft-voice');
-        if (msVoiceSelect) msVoiceSelect.value = s.microsoft_v2_voice || 'vi-VN-HoaiMyNeural';
-        const msSpeedSlider = document.getElementById('range-microsoft-speed');
-        const msSpeedLabel = document.getElementById('microsoft-speed-value');
-        const msSpeed = s.microsoft_v2_speed !== undefined ? s.microsoft_v2_speed : 20;
-        if (msSpeedSlider) msSpeedSlider.value = msSpeed;
-        if (msSpeedLabel) msSpeedLabel.textContent = (msSpeed >= 0 ? '+' : '') + msSpeed + '%';
-
-        // Google Free settings
-        const gfKeyInput = document.getElementById('input-google-free-key');
-        if (gfKeyInput) gfKeyInput.value = s.google_free_api_key || '';
-        const gfVoiceSelect = document.getElementById('select-google-free-voice');
-        if (gfVoiceSelect) gfVoiceSelect.value = s.google_free_voice || 'vi-VN';
-        const gfSpeed = s.google_free_speed || 1.0;
-        const gfSpeedSlider = document.getElementById('range-google-free-speed');
-        const gfSpeedLabel = document.getElementById('google-free-speed-value');
-        if (gfSpeedSlider) gfSpeedSlider.value = gfSpeed;
-        if (gfSpeedLabel) gfSpeedLabel.textContent = parseFloat(gfSpeed).toFixed(1) + 'x';
-
-        // TikTok settings
-        const ttVoiceSelect = document.getElementById('select-tiktok-voice');
-        if (ttVoiceSelect) ttVoiceSelect.value = s.tiktok_voice || 'BV074_streaming';
-        const ttSession = document.getElementById('input-tiktok-session');
-        if (ttSession) ttSession.value = s.tiktok_session_id || '';
-        const ttSpeed = s.tiktok_speed || 1.0;
-        const ttSpeedSlider = document.getElementById('range-tiktok-speed');
-        const ttSpeedLabel = document.getElementById('tiktok-speed-value');
-        if (ttSpeedSlider) ttSpeedSlider.value = ttSpeed;
-        if (ttSpeedLabel) ttSpeedLabel.textContent = parseFloat(ttSpeed).toFixed(1) + 'x';
-
-        // TTS provider
-        const providerSelect = document.getElementById('select-tts-provider');
-        if (providerSelect) {
-            providerSelect.value = s.tts_provider || 'edge';
-            this._updateTTSProviderUI(providerSelect.value);
-        }
-    }
-
-    async _saveSettingsFromForm() {
-        this._interruptLiveResume();
-        const settings = {
-            soniox_api_key: document.getElementById('input-api-key').value.trim(),
-            openai_api_key: document.getElementById('input-openai-key')?.value.trim() || '',
-            qwen_api_key: document.getElementById('input-qwen-key')?.value.trim() || '',
-            source_language: document.getElementById('select-source-lang').value,
-            target_language: document.getElementById('select-target-lang').value,
-            translation_mode: document.getElementById('select-translation-mode').value,
-            engine_selection_completed: true,
-            translation_type: document.getElementById('select-translation-type')?.value || 'one_way',
-            language_a: document.getElementById('select-lang-a')?.value || 'ja',
-            language_b: document.getElementById('select-lang-b')?.value || 'vi',
-            language_hints_strict: document.getElementById('check-strict-lang')?.checked || false,
-            endpoint_delay: parseInt(document.getElementById('range-endpoint-delay')?.value || 3000),
-            audio_source: document.querySelector('input[name="audio-source"]:checked')?.value || 'system',
-            overlay_opacity: parseInt(document.getElementById('range-opacity').value) / 100,
-            font_size: parseInt(document.getElementById('range-font-size').value),
-            max_lines: parseInt(document.getElementById('range-max-lines').value),
-            show_original: document.getElementById('check-show-original').checked,
-            custom_context: null,
-        };
-
-        try {
-            Object.assign(settings, this.qwenSettingsUI.read({ validateConnection: settings.translation_mode === 'qwen' }));
-        } catch (error) {
-            this._showToast(String(error.message || error), 'error');
+        const keyInput = document.getElementById('input-qwen-key');
+        keyInput.type = 'password';
+        keyInput.value = s.qwen_api_key || '';
+        if (this._fileSettings) {
+            this._settingsBaseline = this._readSettingsForm();
             return;
         }
 
-        // Parse custom context (rich format)
-        // General key-value pairs
-        const generalPairs = [];
+        const mode = s.translation_mode || 'soniox';
+        // Reopen the form with the full list, even after cancelling a filtered draft.
+        for (const [id, options] of Object.entries(this._languageLists || {})) {
+            document.getElementById(id).innerHTML = options;
+        }
+        for (const [key, id] of Object.entries(App.settingsInputs)) {
+            const input = document.getElementById(id);
+            if (!input) continue;
+            if (key.endsWith('_api_key') || key === 'tiktok_session_id') input.type = 'password';
+            input.value = s[key] ?? '';
+        }
+        this._updateModeUI(mode);
+        this._refreshKeyStatus();
+        document.getElementById('check-strict-lang').checked = s.language_hints_strict === true;
+        for (const radio of document.querySelectorAll('input[name="audio-source"]')) {
+            radio.checked = radio.value === (s.audio_source || 'system');
+        }
+        document.getElementById('check-show-original').checked = s.show_original !== false;
+
+        for (const [key, suffix] of Object.entries(App.settingsSliders)) {
+            const slider = document.getElementById('range-' + suffix);
+            if (!slider) continue;
+            if (s[key] != null) slider.value = key === 'overlay_opacity' ? Math.round(s[key] * 100) : s[key];
+            const value = Number(slider.value);
+            const label = document.getElementById(suffix + '-value');
+            if (!label) continue;
+            if (key === 'overlay_opacity') label.textContent = value + '%';
+            else if (key === 'endpoint_delay') label.textContent = (value / 1000).toFixed(1) + 's';
+            else if (key === 'font_size') label.textContent = value + 'px';
+            else if (key === 'max_lines') label.textContent = String(value);
+            else if (key === 'edge_tts_speed' || key === 'microsoft_v2_speed') {
+                label.textContent = (value >= 0 ? '+' : '') + value + '%';
+            } else label.textContent = value.toFixed(1) + 'x';
+        }
+
+        const ctx = s.custom_context;
+        document.getElementById('context-general-list')?.replaceChildren();
+        for (const entry of ctx?.general || []) this._addGeneralRow(entry.key, entry.value);
+        document.getElementById('input-context-terms').value = (ctx?.terms || []).join('\n');
+        document.getElementById('input-context-text').value = ctx?.text || '';
+        document.getElementById('translation-terms-list')?.replaceChildren();
+        for (const term of ctx?.translation_terms || []) this._addTermRow(term.source, term.target);
+
+        // A late voice-catalog response can change selection without the user editing it.
+        this._microsoftVoiceEdited = false;
+        for (const id of ['select-microsoft-lang', 'select-local-lang']) {
+            const input = document.getElementById(id);
+            if (input) delete input.dataset.init;
+        }
+        for (const id of ['select-microsoft-voice', 'select-microsoft-lang']) {
+            const input = document.getElementById(id);
+            if (input) input.onchange = () => { this._microsoftVoiceEdited = true; };
+        }
+        const pasted = document.getElementById('input-tiktok-curl');
+        if (pasted) pasted.value = '';
+        this._updateTTSProviderUI(s.tts_provider || 'edge');
+        // Compare against what was rendered, not the profile. Selects may lack legacy
+        // options and range inputs can round or clamp values on assignment.
+        this._settingsBaseline = this._readSettingsForm();
+        this._settingsBaseline.microsoft_v2_voice = s.microsoft_v2_voice;
+    }
+
+    _readCustomContext() {
+        const general = [];
         document.querySelectorAll('#context-general-list .general-row').forEach(row => {
             const key = row.querySelector('.general-key')?.value.trim();
             const value = row.querySelector('.general-value')?.value.trim();
-            if (key && value) generalPairs.push({ key, value });
+            if (key && value) general.push({ key, value });
         });
-
-        // Transcription terms
-        const termsRaw = document.getElementById('input-context-terms')?.value.trim() || '';
-        const terms = termsRaw ? termsRaw.split('\n').map(t => t.trim()).filter(t => t) : [];
-
-        // Background text
-        const contextText = document.getElementById('input-context-text')?.value.trim() || '';
-
-        // Translation terms
-        const translationTerms = [];
+        const terms = document.getElementById('input-context-terms').value.split('\n').map(t => t.trim()).filter(Boolean);
+        const text = document.getElementById('input-context-text').value.trim();
+        const translation_terms = [];
         document.querySelectorAll('#translation-terms-list .term-row').forEach(row => {
             const source = row.querySelector('.term-source')?.value.trim();
             const target = row.querySelector('.term-target')?.value.trim();
-            if (source && target) translationTerms.push({ source, target });
+            if (source && target) translation_terms.push({ source, target });
         });
+        const domain = settingsManager.get().custom_context?.domain;
+        if (!domain && !general.length && !terms.length && !text && !translation_terms.length) return null;
+        return { domain, general, terms, text: text || null, translation_terms };
+    }
 
-        if (generalPairs.length > 0 || terms.length > 0 || contextText || translationTerms.length > 0) {
-            settings.custom_context = {
-                general: generalPairs,
-                terms: terms,
-                text: contextText || null,
-                translation_terms: translationTerms,
-            };
+    _readSettingsForm() {
+        const draft = {
+            qwen_api_key: document.getElementById('input-qwen-key').value.trim(),
+            ...this.qwenSettingsUI.read({ validateConnection: false, fileOnly: this._fileSettings }),
+        };
+        if (this._fileSettings) return draft;
+
+        for (const [key, id] of Object.entries(App.settingsInputs)) {
+            const input = document.getElementById(id);
+            if (!input || (key === 'microsoft_v2_voice' && !this._microsoftVoiceEdited)) continue;
+            if (id.startsWith('select-') && !input.value) continue;
+            draft[key] = input.value.trim();
+        }
+        for (const [key, suffix] of Object.entries(App.settingsSliders)) {
+            const slider = document.getElementById('range-' + suffix);
+            if (!slider || slider.value === '') continue;
+            const value = Number(slider.value);
+            draft[key] = key === 'overlay_opacity' ? value / 100 : value;
+        }
+        draft.audio_source = document.querySelector('input[name="audio-source"]:checked')?.value || 'system';
+        draft.language_hints_strict = document.getElementById('check-strict-lang').checked;
+        draft.custom_context = this._readCustomContext();
+        return draft;
+    }
+
+    _settingsPatch() {
+        const draft = this._readSettingsForm();
+        const current = settingsManager.get();
+        const patch = {};
+        for (const [key, value] of Object.entries(draft)) {
+            if (JSON.stringify(value) === JSON.stringify(this._settingsBaseline?.[key])) continue;
+            patch[key] = value;
         }
 
-        // TTS settings
-        settings.tts_provider = document.getElementById('select-tts-provider')?.value || 'edge';
-        settings.elevenlabs_api_key = document.getElementById('input-elevenlabs-key').value.trim();
-        settings.tts_voice_id = document.getElementById('select-tts-voice').value;
-        settings.edge_tts_voice = document.getElementById('select-edge-voice')?.value || 'vi-VN-HoaiMyNeural';
-        settings.edge_tts_speed = parseInt(document.getElementById('range-edge-speed')?.value || 20);
-        settings.tts_speed = parseFloat(document.getElementById('range-tts-speed')?.value || 1.2);
-        settings.google_tts_api_key = document.getElementById('input-google-tts-key')?.value.trim() || '';
-        settings.google_tts_voice = document.getElementById('select-google-voice')?.value || 'vi-VN-Chirp3-HD-Aoede';
-        settings.google_tts_speed = parseFloat(document.getElementById('range-google-speed')?.value || 1.0);
-        settings.microsoft_v2_voice = document.getElementById('select-microsoft-voice')?.value || 'vi-VN-HoaiMyNeural';
-        settings.microsoft_v2_speed = parseInt(document.getElementById('range-microsoft-speed')?.value || 20);
-        settings.google_free_api_key = document.getElementById('input-google-free-key')?.value.trim() || '';
-        settings.google_free_voice = document.getElementById('select-google-free-voice')?.value || 'vi-VN';
-        settings.google_free_speed = parseFloat(document.getElementById('range-google-free-speed')?.value || 1.0);
-        settings.tiktok_voice = document.getElementById('select-tiktok-voice')?.value || 'BV074_streaming';
-        settings.tiktok_speed = parseFloat(document.getElementById('range-tiktok-speed')?.value || 1.0);
-        settings.tiktok_session_id = document.getElementById('input-tiktok-session')?.value.trim() || '';
-        settings.local_tts_speed = parseFloat(document.getElementById('range-local-speed')?.value || 1.0);
-        settings.tts_enabled = false;
+        const qwenChanged = Object.keys(patch).some(key => key.startsWith('qwen_'));
+        if (this._fileSettings) {
+            if (qwenChanged) {
+                if (!draft.qwen_api_key) throw new Error('请填写 Qwen（百炼）API 密钥。');
+                this.qwenSettingsUI.read({ fileOnly: true });
+            }
+            return patch;
+        }
 
+        if (draft.translation_mode === 'qwen' && (qwenChanged || patch.translation_mode)) {
+            const call = this.qwenSettingsUI.read();
+            const run = this.qwenCall?.run;
+            if (run?.routeId && !run.closing && run.settings.qwen_manage_system_devices !== false) {
+                for (const key of ['qwen_microphone_device', 'qwen_system_device']) {
+                    if (call[key] !== current[key]) patch[key] = call[key];
+                }
+            }
+        }
+        const selectedEngine = patch.translation_mode || patch[draft.translation_mode + '_api_key'];
+        if (selectedEngine && !current.engine_selection_completed) patch.engine_selection_completed = true;
+        return patch;
+    }
+
+    _affectsLiveCapture(patch) {
+        if (this._fileSettings) return false;
+        if (patch.translation_mode) return true;
+        const mode = settingsManager.get().translation_mode;
+        const keys = Object.keys(patch);
+        if (mode === 'qwen') return keys.some(key => key.startsWith('qwen_'));
+        const fields = ['source_language', 'target_language', 'audio_source', mode + '_api_key'];
+        if (mode === 'soniox') fields.push('translation_type', 'language_a', 'language_b');
+        if (mode === 'soniox') fields.push('language_hints_strict', 'endpoint_delay', 'custom_context');
+        return keys.some(key => fields.includes(key));
+    }
+
+    async _saveSettingsFromForm() {
+        if (this._savingSettings) return;
+        this._savingSettings = true;
+        const controls = ['btn-save-settings', 'btn-save-settings-top', 'btn-back']
+            .map(id => document.getElementById(id)).filter(Boolean);
+        const view = document.getElementById('settings-view');
+        controls.forEach(control => { control.disabled = true; });
+        view.inert = true;
         try {
-            if (this.isRunning || this.qwenCall?.run) await this.pause();
-            await settingsManager.save(settings);
-            this._hideEnginePicker();
-            this._showToast('设置已保存', 'success');
-            this._showView('overlay');
+            const patch = this._settingsPatch();
+            if (Object.keys(patch).length) {
+                const affectsLive = this._affectsLiveCapture(patch);
+                if (affectsLive) this._interruptLiveResume();
+                const pause = affectsLive && (this.isRunning || this.qwenCall?.run || this._pausePromise);
+                if (pause) await this.pause();
+                await settingsManager.save(patch);
+                if (affectsLive) this._hideEnginePicker();
+                this._showToast(pause ? '设置已保存，实时翻译已暂停' : '设置已保存', 'success');
+            }
         } catch (err) {
-            this._showToast(`保存失败：${err}`, 'error');
+            this._showToast('保存失败：' + (err.message || err), 'error');
+            return;
+        } finally {
+            view.inert = false;
+            controls.forEach(control => { control.disabled = false; });
+            this._savingSettings = false;
         }
+        this._showView('overlay');
     }
 
     // ─── Apply Settings ────────────────────────────────────
 
     _applySettings(settings) {
         const previous = this._appliedSettings;
-        const subtitleOnly = previous && previous.show_original !== settings.show_original
-            && Object.keys(settings).every(key => key === 'show_original' || settings[key] === previous[key]);
-        const mixOnly = previous && Object.keys(settings).every(key => isQwenMixSetting(key) || settings[key] === previous[key]);
-        const desktopOnly = previous && Object.keys(settings).every(key => key.startsWith('desktop_subtitle_') || settings[key] === previous[key]);
+        const changed = key => !previous || previous[key] !== settings[key];
         this._appliedSettings = { ...settings };
+        const warning = document.getElementById('settings-warning');
+        if (warning) {
+            warning.hidden = !settingsManager.loadError;
+            warning.textContent = settingsManager.loadError || '';
+        }
         this._applySubtitleDisplay(settings);
         this._applyDesktopSubtitleDisplay(settings);
         this.qwenAudioControls?.apply(settings);
-        // A live subtitle toggle must not change capture, routing, or narration.
-        if (subtitleOnly || mixOnly || desktopOnly) return;
-
-        // Update overlay opacity
-        const overlayView = document.getElementById('overlay-view');
-        overlayView.style.opacity = settings.overlay_opacity || 0.85;
-
-        // Live status row: language pair display
-        const langEl = document.getElementById('live-lang');
-        if (langEl) {
-            langEl.textContent = settings.translation_mode === 'qwen'
-                ? (settings.qwen_duplex_enabled !== false
-                    ? `${languageName(settings.qwen_my_language || 'zh')} ↔ ${languageName(settings.qwen_peer_language || 'en')}`
-                    : `对方声音 → ${languageName(settings.qwen_my_language || 'zh')}字幕`)
-                : `${languageName(settings.source_language)} → ${languageName(settings.target_language || 'vi')}`;
+        if (changed('overlay_opacity')) {
+            document.getElementById('overlay-view').style.setProperty('--overlay-opacity', settings.overlay_opacity ?? 1);
         }
-
-        // Note: saving settings turns TTS narration off (see end of this method), so the
-        // active provider is re-configured on the next TTS toggle — no mid-session re-sync
-        // needed here. Disconnect any non-active provider to drop stale queued audio.
-        if (this._allTTS) {
-            const active = this._getActiveTTS();
-            for (const tts of this._allTTS) {
-                if (tts !== active && tts.isConnected) tts.disconnect();
-            }
+        if (changed('font_size') || changed('max_lines')) {
+            this.transcriptUI?.configure({ maxLines: settings.max_lines || 5, fontSize: settings.font_size || 16 });
+            document.getElementById('font-size-display').textContent = settings.font_size || 16;
         }
-
-        // Update transcript UI
-        if (this.transcriptUI) {
-            this.transcriptUI.configure({
-                maxLines: settings.max_lines || 5,
-                fontSize: settings.font_size || 16,
-            });
+        if (changed('audio_source')) {
+            this.currentSource = settings.audio_source || 'system';
+            this._updateSourceButtons();
         }
+        if (previous && Object.keys(settings).every(key => !changed(key) || isQwenMixSetting(key)
+            || key.startsWith('desktop_subtitle_') || ['font_size','max_lines','overlay_opacity','show_original'].includes(key))) return;
 
-        // Update current source button states
-        this.currentSource = settings.audio_source || 'system';
-        this._updateSourceButtons();
-
-        // TTS is always OFF on app start — user must toggle on each session
-        this.ttsEnabled = false;
+        this._renderLiveRoute(settings);
+        // Audio and display preferences have independent lifetimes.
+        const voiceChanged = Object.keys(settings).some(key => changed(key)
+            && /^(?:tts_|edge_tts_|elevenlabs_|microsoft_|google_|tiktok_|local_tts_)/.test(key));
+        if (this.ttsEnabled && (voiceChanged || changed('translation_mode') || liveDirection(settings).duplex)) {
+            for (const provider of this._allTTS || []) provider.disconnect();
+            audioPlayer.stop();
+            this.ttsEnabled = false;
+        }
         this._updateTTSButton();
+    }
+
+    _renderLiveRoute(settings) {
+        const mode = settings.translation_mode || 'soniox';
+        const qwen = mode === 'qwen';
+        const direction = liveDirection(settings);
+        this._updatePillState(mode);
+        document.getElementById('engine-name').textContent = ENGINES[mode];
+        const lang = document.getElementById('live-lang');
+        lang.textContent = direction.label;
+        lang.title = direction.label;
+        document.getElementById('direction-name').textContent = direction.duplex
+            ? (qwen ? '双向通话 · 我与对方' : '双向翻译') : '翻译语言';
+        document.getElementById('select-audio-source').style.display = qwen ? 'none' : '';
+        const devices = document.getElementById('btn-call-devices');
+        devices.hidden = !qwen;
+        devices.textContent = direction.duplex ? '通话设备' : '会议播放设备';
+        document.getElementById('btn-tts').style.display = qwen || mode === 'openai' ? 'none' : '';
+        this._updateEmptyState();
+    }
+
+    _liveSetupIssue(settings) {
+        const mode = settings.translation_mode || 'soniox';
+        if (mode === 'local' && !this.isAppleSilicon) return '本地 MLX 仅支持 Apple Silicon Mac，请选择其他引擎。';
+        if (mode === 'qwen') {
+            try { validateQwenCall(settings); }
+            catch (error) { return error.message; }
+            return '';
+        }
+        if (mode !== 'local' && !settings[mode + '_api_key']?.trim()) {
+            return '请先在设置中填写 ' + ENGINES[mode] + ' API 密钥。';
+        }
+        const { source, target, duplex } = liveDirection(settings);
+        if (duplex && source === target) return '双向翻译需要选择两种不同的语言。';
+        if ((mode === 'openai' && !OPENAI_TARGETS.includes(target))
+            || (mode === 'local' && !LOCAL_SOURCES.includes(source))) {
+            return '当前引擎不支持所选语言，请重新选择。';
+        }
+        return '';
+    }
+
+    _updateEmptyState() {
+        const title = document.getElementById('empty-title');
+        const hint = document.getElementById('empty-hint');
+        if (!title || !hint) return;
+        const paused = !!this.sessionStartTime && !this.isRunning;
+        const issue = this.isRunning || paused ? '' : this._liveSetupIssue(settingsManager.get());
+        if (!this.isRunning && !paused && (!this._diagnosticStatus || this._diagnosticStatus === 'disconnected')) {
+            document.getElementById('status-indicator').classList.toggle('unconfigured', !!issue);
+            document.getElementById('status-text').textContent = issue ? '待配置' : '就绪';
+        }
+        title.textContent = this.isRunning ? '正在聆听' : paused ? '翻译已暂停' : '等待开始翻译';
+        hint.textContent = this.isRunning ? '等待语音输入…' : paused ? '继续翻译将保留在同一条记录中'
+            : issue || '点击下方「开始翻译」，实时字幕将在这里显示';
     }
 
     // ─── TTS Control ──────────────────────────────────────
@@ -1176,8 +1067,7 @@ class App {
         const provider = settings.tts_provider || 'edge';
 
         // Block TTS in two-way mode to prevent audio feedback loop
-        const translationType = document.getElementById('select-translation-type')?.value;
-        if (translationType === 'two_way') {
+        if (liveDirection(settings).duplex) {
             this._showToast('双向模式下已禁用朗读，以避免声音被重复采集', 'error');
             return;
         }
@@ -1188,7 +1078,7 @@ class App {
             const installed = await this._isLocalVoiceInstalled(settings.local_tts_voice);
             if (!installed) {
                 this._showToast('请在「设置 → 语音朗读 → 本地」中下载声音模型', 'error');
-                this._showView('settings');
+                this._showView('settings', 'tab-tts');
                 return;
             }
         }
@@ -1196,17 +1086,17 @@ class App {
         // Check credentials for providers that require them (free providers need none)
         if (provider === 'elevenlabs' && !settings.elevenlabs_api_key) {
             this._showToast('请在「设置 → 语音朗读」中填写 ElevenLabs API 密钥', 'error');
-            this._showView('settings');
+            this._showView('settings', 'tab-tts');
             return;
         }
         if (provider === 'google' && !settings.google_tts_api_key) {
             this._showToast('请在「设置 → 语音朗读」中填写 Google TTS API 密钥', 'error');
-            this._showView('settings');
+            this._showView('settings', 'tab-tts');
             return;
         }
         if (provider === 'tiktok' && !settings.tiktok_session_id) {
             this._showToast('请在「设置 → 语音朗读」中填写 TikTok sessionid', 'error');
-            this._showView('settings');
+            this._showView('settings', 'tab-tts');
             return;
         }
 
@@ -1312,8 +1202,8 @@ class App {
         if (!list) return;
         const row = document.createElement('div');
         row.className = 'term-row';
-        row.innerHTML = `<input type="text" class="term-source" value="${source}" placeholder="原文术语" />` +
-            `<input type="text" class="term-target" value="${target}" placeholder="对应译文" />` +
+        row.innerHTML = `<input type="text" class="term-source" value="${this._escAttr(source)}" placeholder="原文术语" />` +
+            `<input type="text" class="term-target" value="${this._escAttr(target)}" placeholder="对应译文" />` +
             `<button type="button" class="btn-remove-term" title="删除">×</button>`;
         row.querySelector('.btn-remove-term').addEventListener('click', () => row.remove());
         list.appendChild(row);
@@ -1332,7 +1222,7 @@ class App {
     }
 
     _escAttr(str) {
-        return String(str ?? '').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        return this._esc(str).replace(/"/g, '&quot;');
     }
 
     _esc(str) {
@@ -1440,12 +1330,6 @@ class App {
                 dirInput.value = settingsManager.get().local_tts_models_dir || '应用默认位置';
             }
         }
-        // Speed slider from saved setting.
-        const speedSlider = document.getElementById('range-local-speed');
-        const speedLabel = document.getElementById('local-speed-value');
-        const speed = settingsManager.get().local_tts_speed || 1.0;
-        if (speedSlider) speedSlider.value = speed;
-        if (speedLabel) speedLabel.textContent = parseFloat(speed).toFixed(1) + 'x';
         await this._refreshLocalVoices();
         this._fillLocalVoices(langSel ? langSel.value : 'vi');
     }
@@ -1622,35 +1506,22 @@ class App {
             if (hintTwoway) hintTwoway.style.display = 'block';
             // Hide strict lang in two-way mode (both languages are specified)
             if (strictLang) strictLang.style.display = 'none';
-            // Force-disable TTS in two-way mode to prevent audio feedback loop
-            if (this.ttsEnabled) {
-                this.ttsEnabled = false;
-                this._getActiveTTS().disconnect();
-                audioPlayer.stop();
-            }
-            this._updateTTSButton();
         } else {
             if (oneway) oneway.style.display = 'flex';
             if (twoway) twoway.style.display = 'none';
             if (hintTwoway) hintTwoway.style.display = 'none';
-            if (strictLang) strictLang.style.display = 'flex';
-            this._updateTTSButton();
+            if (strictLang) strictLang.style.display = document.getElementById('select-translation-mode').value === 'soniox' ? '' : 'none';
         }
     }
 
     _updateTTSButton() {
         const btn = document.getElementById('btn-tts');
-        const iconOff = document.getElementById('icon-tts-off');
-        const iconOn = document.getElementById('icon-tts-on');
-        const isTwoWay = document.getElementById('select-translation-type')?.value === 'two_way';
-
-        if (btn) {
-            btn.classList.toggle('active', this.ttsEnabled);
-            btn.classList.toggle('disabled', isTwoWay);
-            btn.title = isTwoWay ? '双向模式下已禁用朗读' : '开启／关闭朗读（Ctrl+T）';
-        }
-        if (iconOff) iconOff.style.display = this.ttsEnabled ? 'none' : 'block';
-        if (iconOn) iconOn.style.display = this.ttsEnabled ? 'block' : 'none';
+        if (!btn) return;
+        const isTwoWay = liveDirection(settingsManager.get()).duplex;
+        btn.classList.toggle('active', this.ttsEnabled);
+        btn.classList.toggle('disabled', isTwoWay);
+        btn.setAttribute('aria-pressed', String(this.ttsEnabled));
+        btn.title = isTwoWay ? '双向模式下已禁用朗读' : '朗读译文（Ctrl / ⌘ + T）';
     }
 
     _speakIfEnabled(text) {
@@ -1675,27 +1546,35 @@ class App {
         // Overflow menu (⋯) in the Live action row
         this._moreMenu = bindMenu('btn-more', 'more-menu');
         // Menu items that navigate/close: shut the menu after action
-        ['btn-copy', 'btn-clear', 'btn-compact', 'btn-shortcuts'].forEach((id) => {
+        ['btn-compact', 'btn-auto-hide', 'btn-desktop-subtitle-lock'].forEach((id) => {
             document.getElementById(id)?.addEventListener('click', () => this._moreMenu.close());
         });
         // Shortcut sheet (⋯ menu + `?` key; Esc/click-outside closes)
         const sheet = document.getElementById('shortcut-sheet');
-        const toggleSheet = (show) => { if (sheet) sheet.style.display = show ? '' : 'none'; };
+        const toggleSheet = show => {
+            sheet.style.display = show ? '' : 'none';
+            document.getElementById('overlay-view').inert = show;
+            if (show) document.getElementById('btn-close-shortcuts').focus();
+        };
+        document.getElementById('btn-close-shortcuts').addEventListener('click', () => toggleSheet(false));
         document.getElementById('btn-shortcuts')?.addEventListener('click', () => toggleSheet(true));
         sheet?.addEventListener('click', (e) => { if (e.target === sheet) toggleSheet(false); });
         this._toggleShortcutSheet = toggleSheet;
 
         // Read quick-pick: save the active provider's voice key + re-check capability
-        document.getElementById('read-voice-quick')?.addEventListener('change', (e) => {
+        document.getElementById('read-voice-quick')?.addEventListener('change', async (e) => {
             const key = e.target.dataset.key;
             if (!key) return;
-            settingsManager.save({ [key]: e.target.value });
+            try { await settingsManager.save({ [key]: e.target.value }); }
+            catch (err) {
+                this._showToast('保存声音失败：' + err, 'error');
+                this._populateReadQuickPick();
+            }
             this._showReadCapabilityHint();
         });
-        // "Chỉnh thêm…" deep-links to Settings → TTS detail
+        // Deep-link to Settings → text-to-speech.
         document.getElementById('btn-read-tts-settings')?.addEventListener('click', () => {
-            this._showView('settings');
-            this._showSettingsScreen('tab-tts');
+            this._showView('settings', 'tab-tts');
         });
         // Auto-hide toolbar toggle (✓ prefix reflects state; persists in localStorage)
         const autoHideBtn = document.getElementById('btn-auto-hide');
@@ -1723,6 +1602,7 @@ class App {
     /** Side effects when the activity switcher changes space. Panel visibility
      *  itself is owned by ui-shell; this handles pause/drain/render concerns. */
     _onActivityChanged({ activity, previous }) {
+        this._navigationVersion++;
         if (activity === 'read' || activity === 'audio-file') this._interruptLiveResume();
         if (previous === 'audio-file') this.audioFileUI?.onLeave();
         if (activity === 'audio-file' && (this.isRunning || this.isStarting)) {
@@ -1730,7 +1610,7 @@ class App {
         }
         if (previous === 'read' && activity !== 'read') this._exitReadMode();
         if (activity === 'read') this._enterReadMode();
-        if (activity === 'library') this._showSessions();
+        if (activity === 'library') this._showSessions(document.getElementById('input-session-search').value);
     }
 
     _initAudioFileTranslation() {
@@ -1786,12 +1666,7 @@ class App {
                 const path = await invoke('export_audio_file_text', { fileName, format: options.format, content });
                 if (path) this._showToast(`已保存字幕／文字：${path}`, 'success');
             },
-            onOpenSettings: () => {
-                this._showView('settings');
-                document.getElementById('select-translation-mode').value = 'qwen';
-                this._updateModeUI('qwen');
-                this._showSettingsScreen('tab-translation');
-            },
+            onOpenSettings: () => this._showView('settings', 'audio-file'),
             onError: error => this._showToast(String(error?.message || error), 'error'),
         });
         this.audioFileUI.init();
@@ -1803,7 +1678,9 @@ class App {
         // Live synth cannot fire onAudioChunk into the Live context after the switch.
         // Panel visibility is owned by ui-shell; here we only hide the Live-only
         // toolbar controls (shared toolbar until the phase-2 consolidation).
+        const navigation = this._navigationVersion;
         if (this.isRunning || this._pausePromise) await this.pause();
+        if (navigation !== this._navigationVersion || getActivity() !== 'read') return;
         try { this._getActiveTTS().disconnect(); } catch { /* provider may be idle */ }
 
         this._readMode = 'read'; // legacy alias for getActivity()==='read' checks
@@ -1897,7 +1774,10 @@ class App {
     }
 
     async _startRead() {
+        const navigation = this._navigationVersion;
+        if (this._pausePromise) await this._pausePromise;
         const cap = await this._readCapability();
+        if (navigation !== this._navigationVersion || getActivity() !== 'read') return;
         if (!cap.ok) { this._showReadCapabilityHint(); return; }
 
         const text = (document.getElementById('read-input')?.value || '').trim();
@@ -1952,7 +1832,8 @@ class App {
     }
 
     _updateReadControls(mode) {
-        // mode: 'idle' | 'playing' | 'paused'
+        document.getElementById('btn-read-play').textContent = mode === 'paused' ? '继续朗读' : '开始朗读';
+        document.getElementById('read-voice-quick').disabled = mode !== 'idle';
         if (mode === 'idle') {
             this._setEl('btn-read-play', '');
             this._setEl('btn-read-pause', 'none');
@@ -2022,31 +1903,38 @@ class App {
 
     // ─── Source Control ────────────────────────────────────
 
-    _setSource(source) {
+    async _setSource(source) {
         const mode = this.isRunning ? this.translationMode : settingsManager.get().translation_mode;
         if (mode === 'qwen') {
-            this._showToast('Qwen 的双方音频设备在「设置 → 翻译」中分别配置。', 'success');
+            this._showToast('Qwen 音频设备请在翻译设置中配置。', 'info');
+            return;
+        }
+        const labels = { system: '系统声音', microphone: '麦克风', both: '系统声音与麦克风' };
+        if (this._sourceSwitching || this._engineSwitchPromise || this._quickSave || this._isEnding
+            || this._pausePromise || this.isStarting || this._closing || source === this.currentSource) {
+            this._updateSourceButtons();
             return;
         }
         this._interruptLiveResume();
-        const wasRunning = this.isRunning;
-        const labels = { system: '系统声音', microphone: '麦克风', both: '系统声音与麦克风' };
-        const label = labels[source] || source;
-        // Persist so subsequent settings notifications don't reset us back.
-        settingsManager.save({ audio_source: source });
-
-        if (wasRunning) {
-            this.pause().then(() => {
-                this.currentSource = source;
-                this._updateSourceButtons();
-                this._showToast(`已切换为${label}`, 'success');
-                this.start();
-            });
-        } else {
+        const navigation = this._navigationVersion;
+        const resume = this.isRunning;
+        this._sourceSwitching = true;
+        this._updateStartButton();
+        try {
+            if (resume) await this.pause();
+            await settingsManager.save({ audio_source: source });
             this.currentSource = source;
+            this._showToast('音频来源：' + labels[source], 'success');
+        } catch (err) {
+            this._showToast('切换音频来源失败：' + (err.message || err), 'error');
+            return;
+        } finally {
+            this._sourceSwitching = false;
             this._updateSourceButtons();
-            this._showToast(`音频来源：${label}`, 'success');
+            this._updateStartButton();
         }
+        if (resume && navigation === this._navigationVersion && !this.isRunning
+            && getActivity() === 'live' && this._canResumeLiveHere()) await this._toggleLive();
     }
 
     _updateSourceButtons() {
@@ -2054,40 +1942,38 @@ class App {
         if (sel) sel.value = this.currentSource;
     }
 
-    // ─── Engine picker (Standard vs OpenAI) ──────────────────
-    // OpenAI Realtime is structurally different (text+voice fused, no two-way,
-    // no custom TTS), so we surface the choice as a top-level decision rather
-    // than burying it in Settings. "Standard" represents the Soniox/Local pair
-    // — they share the same UX shape (text-only, optional TTS, two-way, etc.).
-
-    _engineClassFromMode(mode) {
-        if (mode === 'openai') return 'openai';
-        if (mode === 'qwen') return 'qwen';
-        return 'standard';
+    async _saveQuickSettings(patch, label) {
+        if (this.isRunning || this.isStarting || this._quickSave || this._engineSwitchPromise
+            || this._sourceSwitching || this._isEnding || this._pausePromise) return false;
+        this._cancelLiveResume();
+        this._quickSave = true;
+        this._updateStartButton();
+        try {
+            await settingsManager.save(patch);
+            return true;
+        } catch (err) {
+            this._showToast('保存' + label + '失败：' + (err.message || err), 'error');
+            return false;
+        } finally {
+            this._quickSave = false;
+            this._updateStartButton();
+        }
     }
 
     _selectEngineClass(klass) {
-        if (this._engineSwitchPromise || this.isRunning || this.isStarting || this._pausePromise) return;
+        if (this._engineSwitchPromise || this._quickSave || this._sourceSwitching || this._isEnding
+            || this.isRunning || this.isStarting || this._pausePromise) return;
         const settings = settingsManager.get();
         const currentMode = settings.translation_mode || 'soniox';
-        let nextMode = currentMode;
-        if (klass === 'openai') {
-            nextMode = 'openai';
-        } else if (klass === 'qwen') {
-            nextMode = 'qwen';
-        } else if (klass === 'standard') {
-            // Stay on whatever standard sub-engine was configured before, or
-            // default to soniox if previously a cloud realtime engine.
-            nextMode = (currentMode === 'soniox' || currentMode === 'local')
-                ? currentMode : 'soniox';
-        }
-
+        const nextMode = klass === 'standard' ? 'soniox' : klass;
+        if (!Object.hasOwn(ENGINES, nextMode)) return;
         this._cancelLiveResume();
         this._setEnginePillLocked(true);
         const switching = settingsManager.save({ translation_mode: nextMode, engine_selection_completed: true })
             .then(() => {
                 const select = document.getElementById('select-translation-mode');
                 if (select) select.value = nextMode;
+                this._renderLiveRoute(settingsManager.get());
                 this._updateModeUI(nextMode);
                 this._hideEnginePicker();
                 return true;
@@ -2108,7 +1994,7 @@ class App {
     }
 
     _updatePillState(mode) {
-        const klass = this._engineClassFromMode(mode);
+        const klass = mode === 'soniox' ? 'standard' : mode;
         document.querySelectorAll('#engine-pill .engine-pill-btn').forEach(btn => {
             btn.classList.toggle('active', btn.dataset.engineClass === klass);
         });
@@ -2118,6 +2004,11 @@ class App {
         const pill = document.getElementById('engine-pill');
         if (!pill) return;
         pill.dataset.locked = locked ? 'true' : 'false';
+        for (const id of ['btn-engine', 'btn-languages']) {
+            const button = document.getElementById(id);
+            button.disabled = locked;
+            button.title = locked ? '暂停后可更改' : (id === 'btn-engine' ? '切换翻译引擎' : '更改翻译方向和语言');
+        }
         pill.querySelectorAll('.engine-pill-btn').forEach(btn => { btn.disabled = locked; });
     }
 
@@ -2145,165 +2036,55 @@ class App {
         this._showEnginePicker();
     }
 
+    // This method renders a settings draft only. Home controls follow successful saves.
     _updateModeUI(mode) {
-        const isSoniox = mode === 'soniox';
-        const isLocal = mode === 'local';
-        const isOpenAi = mode === 'openai';
-        const isQwen = mode === 'qwen';
-        // Both cloud speech engines manage synthesis within their own sessions.
-        const isCloudRealtime = isOpenAi || isQwen;
-        this._updatePillState(mode);
-
-        // Single dynamic hint line per engine (mobile parity). Only #hint-mode-soniox
-        // stays visible as the live container; the other hint nodes are kept hidden
-        // so existing IDs remain wired but don't clutter the panel.
-        const hintSoniox = document.getElementById('hint-mode-soniox');
-        const hintLocal = document.getElementById('hint-mode-local');
-        const hintOpenAi = document.getElementById('hint-mode-openai');
-        const hintQwen = document.getElementById('hint-mode-qwen');
-        const ENGINE_HINTS = {
-            soniox: '云端 · 70 多种语言 · 约 0.12 美元／小时',
-            local: '离线 · 免费 · 约 3–4 秒延迟',
-            openai: '云端 · 13 种语言 · 仅字幕',
-            qwen: 'Qwen3.8 · 对方字幕与我的译音 · 支持术语词典',
+        const soniox = mode === 'soniox', qwen = mode === 'qwen';
+        const hint = document.getElementById('hint-mode-soniox');
+        const unsupported = mode === 'local' && !this.isAppleSilicon;
+        hint.classList.toggle('hint-warning', unsupported);
+        hint.textContent = {
+            soniox: '云端语音识别，支持单向翻译、双向翻译和自定义术语。',
+            local: unsupported ? '本地 MLX 仅支持 Apple Silicon Mac，请选择其他引擎。' : '首次使用需下载本地模型，之后可离线翻译。',
+            openai: '实时字幕，支持 13 种目标语言。',
+            qwen: '双向通话或仅显示对方的字幕，支持独立术语词典。',
+        }[mode];
+        const visibility = {
+            'section-api-key': soniox, 'section-openai-key': mode === 'openai',
+            'openai-cost-warning': mode === 'openai', 'section-qwen-key': qwen,
+            'section-languages': !qwen, 'section-audio-source': !qwen,
+            'section-soniox-context': soniox, 'section-strict-lang': soniox, 'section-endpoint-delay': soniox,
         };
-        if (hintSoniox) {
-            hintSoniox.textContent = ENGINE_HINTS[mode] || '';
-            hintSoniox.style.display = '';
+        for (const [id, visible] of Object.entries(visibility)) {
+            document.getElementById(id).style.display = visible ? '' : 'none';
         }
-        // Highlight a warning when the picked engine can't run yet — either
-        // Local MLX on unsupported hardware, or a cloud engine missing its key.
-        // The option stays selectable (Hiếu's ask): the user needs to pick it
-        // to add the key; start() blocks launch until the requirement is met.
-        const s = settingsManager.get();
-        const localUnsupported = isLocal && !this.isAppleSilicon;
-        const missingKey =
-            (isSoniox && !(s.soniox_api_key || '').trim()) ? 'Soniox' :
-            (isOpenAi && !(s.openai_api_key || '').trim()) ? 'OpenAI Realtime' :
-            (isQwen && !(s.qwen_api_key || '').trim()) ? 'Qwen' : null;
-        if (hintSoniox) {
-            const warn = localUnsupported || !!missingKey;
-            hintSoniox.classList.toggle('hint-warning', warn);
-            if (localUnsupported) {
-                hintSoniox.textContent = this._platformOs === 'macos'
-                    ? '⚠️ 本地 MLX 需要 Apple Silicon 芯片，此电脑不支持，请选择其他引擎。'
-                    : '⚠️ 本地 MLX 仅支持 Apple Silicon Mac，请选择其他引擎。';
-            } else if (missingKey) {
-                hintSoniox.textContent = `⚠️ ${missingKey} 需要 API 密钥，请先在下方填写。`;
-            }
-        }
-        if (hintLocal) hintLocal.style.display = 'none';
-        if (hintOpenAi) hintOpenAi.style.display = 'none';
-        if (hintQwen) hintQwen.style.display = 'none';
+        this.qwenSettingsUI?.setVisible(qwen, { fileOnly: this._fileSettings });
 
-        const costWarning = document.getElementById('openai-cost-warning');
-        if (costWarning) costWarning.style.display = isOpenAi ? '' : 'none';
-
-        // Mobile-parity: show only the key section for the active engine.
-        // Local hides them all (no key needed).
-        const sectionApiKey = document.getElementById('section-api-key');
-        const sectionOpenAiKey = document.getElementById('section-openai-key');
-        const sectionQwenKey = document.getElementById('section-qwen-key');
-        if (sectionApiKey) sectionApiKey.style.display = isSoniox ? '' : 'none';
-        if (sectionOpenAiKey) sectionOpenAiKey.style.display = isOpenAi ? '' : 'none';
-        if (sectionQwenKey) sectionQwenKey.style.display = isQwen ? '' : 'none';
-        this.qwenSettingsUI?.setVisible(isQwen);
-        this.qwenAudioControls?.setVisible(isQwen && s.qwen_duplex_enabled !== false);
-        for (const id of ['section-languages', 'section-audio-source', 'select-audio-source']) {
-            const element = document.getElementById(id);
-            if (element) element.style.display = isQwen ? 'none' : '';
-        }
-
-        // Soniox-only features: Custom context, Strict language detection,
-        // Endpoint delay. The realtime engines manage these internally.
-        const sectionContext = document.getElementById('section-soniox-context');
-        if (sectionContext) sectionContext.style.display = isSoniox ? '' : 'none';
-        const sectionStrictLang = document.getElementById('section-strict-lang');
-        if (sectionStrictLang) sectionStrictLang.style.display = isSoniox ? '' : 'none';
-        const sectionEndpointDelay = document.getElementById('section-endpoint-delay');
-        if (sectionEndpointDelay) sectionEndpointDelay.style.display = isSoniox ? '' : 'none';
-
-        // Qwen has dedicated direction settings. This picker is for the legacy engines.
-        const typeSelect = document.getElementById('select-translation-type');
-        if (typeSelect && !isQwen) {
-            const twoWayOpt = typeSelect.querySelector('option[value="two_way"]');
-            if (twoWayOpt) twoWayOpt.disabled = isCloudRealtime;
-            if (isCloudRealtime && typeSelect.value === 'two_way') {
-                typeSelect.value = 'one_way';
-                this._updateTranslationTypeUI('one_way');
-            }
-        }
-
-        // Qwen routes its own generated speech; the separate TTS toggle is unused.
-        const ttsCheck = document.getElementById('check-tts-enabled');
-        if (ttsCheck) {
-            ttsCheck.disabled = isCloudRealtime;
-            if (isCloudRealtime) ttsCheck.checked = false;
-            const ttsDetail = document.getElementById('tts-settings-detail');
-            if (ttsDetail) ttsDetail.style.display = (isCloudRealtime || !ttsCheck.checked) ? 'none' : '';
-        }
-        const btnTts = document.getElementById('btn-tts');
-        if (btnTts) btnTts.style.display = isCloudRealtime ? 'none' : '';
-
-        // Wizard: TTS availability shows on the home card (disabled + reason) —
-        // never hidden. If the user is inside the TTS detail when switching to a
-        // cloud-realtime engine, snap back to home so the state change is visible.
-        this._updateSettingsCards();
-        if (isCloudRealtime && document.getElementById('tab-tts')?.classList.contains('active')) {
-            this._showSettingsScreen('settings-home');
-        }
-        const btnOpenAiAudio = document.getElementById('btn-openai-audio');
-        if (btnOpenAiAudio) btnOpenAiAudio.style.display = 'none';
-
-        // The Qwen-specific language controls live in QwenSettingsUI.
-        if (!isQwen) {
-            this._refreshTargetLangList(mode);
-            this._refreshSourceLangList(mode);
-        }
+        if (qwen) return;
+        const type = document.getElementById('select-translation-type');
+        type.disabled = !soniox;
+        this._updateTranslationTypeUI(soniox ? type.value : 'one_way');
+        if (type.parentElement) type.parentElement.hidden = !soniox;
+        this._refreshLanguageOptions('select-target-lang', mode === 'openai' ? OPENAI_TARGETS : null, 'vi');
+        this._refreshLanguageOptions('select-source-lang', mode === 'local' ? LOCAL_SOURCES : null, 'auto');
     }
 
-    _refreshTargetLangList(mode) {
-        const select = document.getElementById('select-target-lang');
-        if (!select) return;
-        const OPENAI_LANGS = [
-            ['en','英语'], ['es','西班牙语'], ['pt','葡萄牙语'], ['fr','法语'],
-            ['de','德语'], ['it','意大利语'], ['ru','俄语'], ['hi','印地语'],
-            ['id','印度尼西亚语'], ['vi','越南语'], ['ja','日语'],
-            ['ko','韩语'], ['zh','中文'],
-        ];
+    _refreshLanguageOptions(id, allowed, fallback) {
+        const select = document.getElementById(id);
+        this._languageLists ||= {};
+        this._languageLists[id] ||= select.innerHTML;
         const current = select.value;
-        if (mode === 'openai') {
-            if (!this._fullTargetLangHTML) this._fullTargetLangHTML = select.innerHTML;
-            select.innerHTML = OPENAI_LANGS
-                .map(([c, n]) => `<option value="${c}">${n}</option>`).join('');
-            select.value = OPENAI_LANGS.some(([c]) => c === current) ? current : 'vi';
-        } else if (mode === 'qwen') {
-            if (!this._fullTargetLangHTML) this._fullTargetLangHTML = select.innerHTML;
-            const langs = QWEN_LANGS;
-            select.innerHTML = langs
-                .map((l) => `<option value="${l.code}">${l.name}</option>`).join('');
-            select.value = langs.some((l) => l.code === current) ? current : 'vi';
-        } else if (this._fullTargetLangHTML) {
-            select.innerHTML = this._fullTargetLangHTML;
-            select.value = current || 'vi';
+        select.innerHTML = allowed
+            ? allowed.map(code => '<option value="' + code + '">' + languageName(code) + '</option>').join('')
+            : this._languageLists[id];
+        // Never silently remap an unsupported saved language on an unrelated edit.
+        if (allowed && current && !allowed.includes(current)) {
+            const option = document.createElement('option');
+            option.value = current;
+            option.textContent = languageName(current) + '（请重新选择）';
+            option.disabled = true;
+            select.append(option);
         }
-    }
-
-    _refreshSourceLangList(mode) {
-        const select = document.getElementById('select-source-lang');
-        if (!select) return;
-        const current = select.value;
-        if (mode === 'qwen') {
-            if (!this._fullSourceLangHTML) this._fullSourceLangHTML = select.innerHTML;
-            const langs = QWEN_LANGS;
-            select.innerHTML = '<option value="auto">自动检测</option>' + langs
-                .map((l) => `<option value="${l.code}">${l.name}</option>`).join('');
-            const validCurrent = current === 'auto' || langs.some((l) => l.code === current);
-            select.value = validCurrent ? current : 'auto';
-        } else if (this._fullSourceLangHTML) {
-            select.innerHTML = this._fullSourceLangHTML;
-            select.value = current || 'auto';
-        }
+        select.value = current || fallback;
     }
 
     // ─── API key validation & connection test ─────────────
@@ -2330,23 +2111,6 @@ class App {
             openaiStatus.textContent = openaiKey === '' ? '' : openaiOk ? '✓ 格式正确' : '✗ 应以 sk- 开头';
         }
 
-        // Engines that need a key stay SELECTABLE even when it's missing —
-        // otherwise the user can't pick the engine to add its key (catch-22).
-        // The label hints "add key first", and start() blocks launch until the
-        // key is present. (Same not-hard-disabled principle as Local MLX.)
-        const select = document.getElementById('select-translation-mode');
-        if (select) {
-            const sonioxOpt = select.querySelector('option[value="soniox"]');
-            const openaiOpt = select.querySelector('option[value="openai"]');
-            if (sonioxOpt) {
-                sonioxOpt.disabled = false;
-                sonioxOpt.textContent = sonioxOk ? '☁️ Soniox' : '☁️ Soniox — 需填写密钥';
-            }
-            if (openaiOpt) {
-                openaiOpt.disabled = false;
-                openaiOpt.textContent = openaiOk ? '⚡ OpenAI Realtime' : '⚡ OpenAI Realtime — 需填写密钥';
-            }
-        }
     }
 
     // Live ping the provider to verify key actually works.
@@ -2421,7 +2185,7 @@ class App {
     // ─── Start/Stop ────────────────────────────────────────
 
     async start({ automatic = false } = {}) {
-        if (this._closing) return;
+        if (this._closing || this._isEnding || this._sourceSwitching || this._quickSave) return;
         if (!automatic) this._cancelLiveResume();
         if (this.audioFileTranslation?.busy || this._isStartingAudioFile) {
             this._showToast('音频文件正在处理中，请完成或取消后再开始实时翻译。', 'error');
@@ -2430,7 +2194,7 @@ class App {
         this.audioFileUI?.onLeave();
         if (this._engineSwitchPromise && await this._engineSwitchPromise === false) return;
         if (this._pausePromise) await this._pausePromise;
-        if (this.isRunning || this._closing) return;
+        if (this.isRunning || this._closing || !this._canResumeLiveHere()) return;
         if (!automatic) this._resumeUsed = false;
         this._connectedSince = null;
         const startGeneration = ++this._startGeneration;
@@ -2438,52 +2202,25 @@ class App {
         this.translationMode = settings.translation_mode || 'soniox';
         console.log('[App] Starting engine:', this.translationMode);
 
-        // Local MLX needs macOS Apple Silicon — block here (option is selectable
-        // but can't actually run on other platforms) instead of crashing.
-        if (this.translationMode === 'local' && !this.isAppleSilicon) {
-            this._showToast('本地 MLX 仅支持 Apple Silicon Mac，请在设置中选择其他引擎。', 'error');
+        const issue = this._liveSetupIssue(settings);
+        if (issue) {
+            this._showToast(issue, 'info');
             this._showView('settings');
             return;
         }
-
-        // Check Soniox API key only for cloud mode
-        if (this.translationMode === 'soniox' && !settings.soniox_api_key) {
-            this._showToast('请先在设置中填写 Soniox API 密钥。', 'error');
-            this._showView('settings');
-            return;
-        }
-
-        // Check OpenAI API key for openai mode
-        if (this.translationMode === 'openai' && !settings.openai_api_key) {
-            this._showToast('请先在设置中填写 OpenAI API 密钥。', 'error');
-            this._showView('settings');
-            return;
-        }
-
-        // Check Qwen API key for qwen mode
-        if (this.translationMode === 'qwen' && !settings.qwen_api_key) {
-            this._showToast('请先在设置中填写 Qwen（百炼）API 密钥。', 'error');
-            this._showView('settings');
-            return;
-        }
-        if (this.translationMode === 'qwen') {
-            try {
-                validateQwenCall(settings);
-            } catch (error) {
-                this._showToast(error.message, 'error');
-                this._showView('settings');
-                this._showSettingsScreen('tab-translation');
-                return;
-            }
-        }
-
-        // Check ElevenLabs key only if TTS is enabled AND provider is elevenlabs
         if (this.ttsEnabled && settings.tts_provider === 'elevenlabs' && !settings.elevenlabs_api_key) {
-            this._showToast('已开启朗读，但缺少 ElevenLabs API 密钥，请在设置中填写或关闭朗读。', 'error');
-            this._showView('settings');
+            this._showToast('请填写 ElevenLabs API 密钥，或关闭朗读。', 'error');
+            this._showView('settings', 'tab-tts');
             return;
         }
-
+        const direction = liveDirection(settings);
+        if (!this.sessionStartTime) {
+            this.transcriptUI.showPlaceholder?.();
+            this.sessionStartTime = new Date();
+            this._clock?.reset();
+        }
+        this._languageMenu?.close();
+        this._engineMenu?.close();
         this.isRunning = true;
         this.transcriptUI.audioSource = this.currentSource;
         void this.diagnostics?.record('live_started', {
@@ -2495,23 +2232,9 @@ class App {
         this._setEnginePillLocked(true);
         if (!this.recordingStartTime) this.recordingStartTime = Date.now();
 
-        // Record session metadata for auto-save
-        {
-            if (!this.sessionStartTime) this.sessionStartTime = new Date();
-            const translationType = settings.translation_type || 'one_way';
-            this.sessionMode = translationType;
-            if (this.translationMode === 'qwen') {
-                this.sessionMode = settings.qwen_duplex_enabled !== false ? 'two_way' : 'one_way';
-                this.sessionSourceLang = settings.qwen_peer_language || 'en';
-                this.sessionTargetLang = settings.qwen_my_language || 'zh';
-            } else if (translationType === 'two_way') {
-                this.sessionSourceLang = settings.language_a || 'ja';
-                this.sessionTargetLang = settings.language_b || 'vi';
-            } else {
-                this.sessionSourceLang = settings.source_language || 'auto';
-                this.sessionTargetLang = settings.target_language || 'vi';
-            }
-        }
+        this.sessionMode = direction.duplex ? 'two_way' : 'one_way';
+        this.sessionSourceLang = direction.source;
+        this.sessionTargetLang = direction.target;
 
         // Begin a session chunk — every Start/Stop cycle becomes one chunk in
         // the persistent SessionStore. Engine/lang may have changed since
@@ -3152,13 +2875,15 @@ class App {
         this.transcriptUI.clearProvisional({ resetPending: true });
 
         // Stop TTS
-        elevenLabsTTS.disconnect();
-        edgeTTSRust.disconnect();
+        for (const provider of this._allTTS || []) provider.disconnect();
+        this.transcriptUI.stopListening?.();
 
         audioPlayer.stop();
 
         // Drain any leftover Soniox originals that didn't get paired
         if (this._sonioxOriginalQueue) this._sonioxOriginalQueue.length = 0;
+
+        if (!this._pendingLiveResume) this._updateStatus('disconnected');
 
         // Close the chunk and persist the whole session (md + json sidecar).
         // Transcript stays on screen — clearSession is no longer called here
@@ -3202,6 +2927,9 @@ class App {
         // writes a new file. Resetting sessionStartTime forces start() to
         // re-stamp the metadata block with the current language pair.
         this.sessionStartTime = null;
+        this.recordingStartTime = null;
+        this._updateStatus('disconnected');
+        this._updateStartButton();
         const settings = settingsManager.get();
         sessionStore.init({
             engine: settings.translation_mode || 'soniox',
@@ -3254,28 +2982,25 @@ class App {
 
     _updateStartButton() {
         const btn = document.getElementById('btn-start');
-        const iconPlay = document.getElementById('icon-play');
-        const iconStop = document.getElementById('icon-stop');
-
-        btn.classList.toggle('recording', this.isRunning);
-        btn.disabled = (!!this._isPausing && !this._pendingLiveResume) || !!this._engineSwitchPromise;
-        const canStop = this.isRunning || !!this._pendingLiveResume;
-        iconPlay.style.display = canStop ? 'none' : 'block';
-        iconStop.style.display = canStop ? 'block' : 'none';
-        const label = document.getElementById('btn-start-label');
-        if (label) {
-            let action = this.isRunning ? '停止' : '开始';
-            if (this._isPausing) action = '正在结束…';
-            if (this._pendingLiveResume) action = '取消恢复';
-            label.textContent = action;
-            btn.title = `${action}（Ctrl / ⌘ + Enter）`;
-        }
-
-        // Pause is only actionable while running. (Don't also gate on isStarting:
-        // start() calls this while isStarting is still true, and the click handler
-        // already guards the starting window.)
-        const btnPause = document.getElementById('btn-pause');
-        if (btnPause) btnPause.disabled = !this.isRunning;
+        const pending = !!this._pendingLiveResume;
+        const saving = !!(this._sourceSwitching || this._engineSwitchPromise || this._quickSave);
+        const busy = !!(this._isPausing || this._isEnding || saving);
+        const paused = !!this.sessionStartTime && !this.isRunning && !pending;
+        const stopping = this.isRunning || pending;
+        const action = pending ? '取消恢复' : this._isEnding ? '正在结束…' : this._isPausing ? '正在暂停…'
+            : this.isRunning ? '结束翻译' : paused ? '继续翻译' : '开始翻译';
+        btn.classList.toggle('recording', stopping);
+        btn.disabled = !pending && (busy || (this.isStarting && !this.isRunning));
+        btn.title = action + '（Ctrl / ⌘ + Enter）';
+        document.getElementById('icon-play').style.display = stopping ? 'none' : 'block';
+        document.getElementById('icon-stop').style.display = stopping ? 'block' : 'none';
+        document.getElementById('btn-start-label').textContent = action;
+        document.getElementById('btn-pause').hidden = !this.isRunning || busy || pending;
+        document.getElementById('btn-end').hidden = !paused || busy;
+        document.getElementById('select-audio-source').disabled = busy || this.isStarting;
+        this._setEnginePillLocked(this.isRunning || busy || this.isStarting);
+        this._clock?.setRunning(this.isRunning);
+        this._updateEmptyState();
     }
 
     // ─── Transcript Persistence ───────────────────────────────
@@ -3350,7 +3075,9 @@ class App {
                 break;
             case 'disconnected':
                 dot.classList.add('disconnected');
-                text.textContent = '就绪';
+                if (this.sessionStartTime && !this.isRunning) dot.classList.add('paused');
+                text.textContent = this.sessionStartTime && !this.isRunning ? '已暂停' : '就绪';
+                this._updateEmptyState();
                 break;
             case 'error':
                 dot.classList.add('error');
@@ -3358,7 +3085,7 @@ class App {
                 break;
         }
         // Live tab shows a red badge while a session runs so the user sees
-        // recording state even from the Đọc / Thư viện activities.
+        // recording state while browsing saved sessions.
         setLiveBadge(this.isRunning);
         // Auto-hide chrome only while translating (idle 3s → hide, hover/keys → show)
         if (this.isRunning) startAutoHideWatch();
@@ -3541,7 +3268,6 @@ class App {
         }
         const button = document.getElementById('btn-desktop-subtitle');
         if (button) {
-            button.textContent = settings.desktop_subtitle_enabled === true ? '✓ 桌面字幕' : '桌面字幕';
             button.setAttribute('aria-pressed', String(settings.desktop_subtitle_enabled === true));
         }
     }
@@ -3588,18 +3314,13 @@ class App {
         this.transcriptUI?.configure({ showOriginal });
         const checkbox = document.getElementById('check-show-original');
         if (checkbox) checkbox.checked = showOriginal;
-        const button = document.getElementById('btn-bilingual-subtitles');
-        if (button) {
-            button.textContent = showOriginal ? '✓ 双语字幕（原文＋译文）' : '双语字幕（原文＋译文）';
-            button.setAttribute('aria-pressed', String(showOriginal));
-        }
         this._syncViewModeButton();
     }
 
     async _setShowOriginal(showOriginal) {
         if (this._savingSubtitleDisplay) return;
         this._savingSubtitleDisplay = true;
-        const controls = ['check-show-original', 'btn-bilingual-subtitles']
+        const controls = ['check-show-original', 'btn-bilingual-subtitles', 'btn-view-mode', 'btn-translation-only']
             .map(id => document.getElementById(id)).filter(Boolean);
         controls.forEach(control => { control.disabled = true; });
         try {
@@ -3615,44 +3336,34 @@ class App {
     }
 
     _syncViewModeButton() {
-        const button = document.getElementById('btn-view-mode');
-        if (!button || !this.transcriptUI) return;
-        const active = this.transcriptUI.viewMode === 'dual' && this.transcriptUI.showOriginal !== false;
-        button.classList.toggle('active', active);
-        button.title = active ? '切换上下双语字幕' : '切换双栏对照';
+        const original = settingsManager.get().show_original !== false;
+        const dual = original && this.transcriptUI?.viewMode === 'dual';
+        for (const [id, active] of [['btn-bilingual-subtitles', original && !dual],
+            ['btn-translation-only', !original], ['btn-view-mode', dual]]) {
+            document.getElementById(id)?.setAttribute('aria-pressed', String(active));
+        }
     }
 
-    async _toggleViewMode() {
-        if (this.transcriptUI.showOriginal === false) {
-            await this._setShowOriginal(true);
-            if (settingsManager.get().show_original === false) return;
-            this.transcriptUI.configure({ viewMode: 'dual' });
-            this._syncViewModeButton();
-            return;
+    async _chooseSubtitleMode(mode) {
+        const showOriginal = mode !== 'translation';
+        if (showOriginal !== (settingsManager.get().show_original !== false)) {
+            await this._setShowOriginal(showOriginal);
+            if (showOriginal !== (settingsManager.get().show_original !== false)) return;
         }
-        const isDual = this.transcriptUI.viewMode === 'dual';
-        const newMode = isDual ? 'single' : 'dual';
-        this.transcriptUI.configure({ viewMode: newMode });
+        if (showOriginal) this.transcriptUI.configure({ viewMode: mode });
         this._syncViewModeButton();
     }
 
-    _adjustFontSize(delta) {
-        const current = this.transcriptUI.fontSize || 16;
-        const newSize = Math.max(12, Math.min(140, current + delta));
-        this.transcriptUI.configure({ fontSize: newSize });
-
-        // Update display
-        const display = document.getElementById('font-size-display');
-        if (display) display.textContent = newSize;
-
-        // Sync with settings slider
-        const slider = document.getElementById('range-font-size');
-        if (slider) slider.value = newSize;
-        const sliderVal = document.getElementById('font-size-value');
-        if (sliderVal) sliderVal.textContent = `${newSize}px`;
+    async _adjustFontSize(delta) {
+        const current = this._pendingFontSize ?? this.transcriptUI.fontSize ?? 16;
+        const fontSize = Math.max(12, Math.min(140, current + delta));
+        this._pendingFontSize = fontSize;
+        try { await settingsManager.save({ font_size: fontSize }); }
+        catch (err) { this._showToast('保存字号失败：' + err, 'error'); }
+        finally {
+            if (this._pendingFontSize === fontSize) this._pendingFontSize = null;
+        }
     }
-
-    // ─── Toast ─────────────────────────────────────────────
 
     // ─── Session History ───────────────────────────────────
 
@@ -3665,14 +3376,17 @@ class App {
         if (viewer) viewer.style.display = 'none';
         if (!listEl) return;
 
+        const request = this._libraryRequest = (this._libraryRequest || 0) + 1;
         listEl.innerHTML = '<div class="sessions-loading">加载中…</div>';
 
         try {
             const cmd = query && query.trim() ? 'search_sessions' : 'list_sessions';
             const args = query && query.trim() ? { query: query.trim() } : {};
             const sessions = await invoke(cmd, args);
+            if (request !== this._libraryRequest) return;
             if (sessions.length === 0) {
-                listEl.innerHTML = '<div class="sessions-empty">暂无已保存的翻译记录。</div>';
+                const label = args.query ? '没有匹配的记录，请尝试其他关键词' : '完成实时翻译后，记录会自动保存在这里';
+                listEl.innerHTML = '<div class="sessions-empty"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>' + label + '</div>';
                 return;
             }
 
@@ -3699,14 +3413,14 @@ class App {
                     if (!confirm('确定永久删除这条记录吗？')) return;
                     try {
                         await invoke('delete_session', { id });
-                        await this._showSessions();
+                        await this._showSessions(query);
                     } catch (err) {
                         this._showToast(`删除失败：${err}`, 'error');
                     }
                 });
             });
         } catch (err) {
-            listEl.innerHTML = `<div class="sessions-empty">错误：${err}</div>`;
+            if (request === this._libraryRequest) listEl.textContent = '读取翻译记录失败：' + err;
         }
     }
 

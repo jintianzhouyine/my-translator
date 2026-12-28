@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "MyTranslator",
-  "version": "0.10.14",
-  "identifier": "com.personal.translator",
+  "productName": "MyTranslator Studio",
+  "version": "0.10.15",
+  "identifier": "com.personal.translator.studio",
   "build": {
     "frontendDist": "../src"
   },
@@ -12,11 +12,11 @@
     "windows": [
       {
         "label": "main",
-        "title": "我的翻译器",
-        "width": 900,
-        "height": 500,
+        "title": "MyTranslator Studio",
+        "width": 1100,
+        "height": 720,
         "minWidth": 820,
-        "minHeight": 240,
+        "minHeight": 320,
         "center": true,
         "transparent": false,
         "decorations": false,
@@ -50,7 +50,13 @@
     },
     "createUpdaterArtifacts": false,
     "windows": {
+      "wix": {
+        "upgradeCode": "2d57dc20-8801-5d12-9e6b-3c7ffb61b247"
+      },
       "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "installMode": "currentUser",
+        "installerHooks": "windows/installer-hooks.nsh",
         "languages": [
           "SimpChinese",
           "English"

@@ -382,6 +382,8 @@ export class AudioFileUI {
         this.el('btn-audio-file-split').disabled = busy || !this.result.fileName || !this.onSplit || this.result.manualFiles;
         this.el('btn-audio-file-split').textContent = this._splitting ? '正在分段…' : manual ? '应用分割点' : '重新分段';
         const splitStatus = this.el('audio-file-split-status');
+        const advanced = this.el('audio-advanced');
+        if (advanced && (this.result.splitError || this.snapshot.state === 'partial')) advanced.open = true;
         splitStatus.dataset.error = String(!!this.result.splitError);
         splitStatus.textContent = this.result.splitError
             ? `${this.result.splitError} 可调整分割点后重试，或导入已切分音频；当前文件与原音预览仍保留。`

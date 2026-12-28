@@ -13,7 +13,7 @@ fn log_to_file(msg: &str) {
     let _ = OpenOptions::new()
         .create(true)
         .append(true)
-        .open("/tmp/personal_translator_pipeline.log")
+        .open("/tmp/my_translator_studio_pipeline.log")
         .and_then(|mut f| writeln!(f, "[{}] {}", chrono_now(), msg));
     eprintln!("[local-pipeline] {}", msg);
 }
@@ -44,13 +44,6 @@ pub fn start_local_pipeline(
 
     // Stop existing pipeline
     stop_local_pipeline_inner(&state);
-
-    // Also kill any orphaned pipeline processes
-    let _ = Command::new("pkill")
-        .args(["-f", "local_pipeline.py"])
-        .output();
-
-    std::thread::sleep(std::time::Duration::from_millis(500));
 
     let _ = channel.send(r#"{"type":"status","message":"正在查找本地翻译脚本…"}"#.to_string());
 
@@ -91,7 +84,7 @@ pub fn start_local_pipeline(
     // Use venv python if MLX setup is complete, otherwise fall back to system python
     let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/phucnt".to_string());
     let venv_python = format!(
-        "{}/Library/Application Support/My Translator/mlx-env/bin/python3",
+        "{}/Library/Application Support/com.personal.translator.studio/mlx-env/bin/python3",
         home
     );
 
@@ -234,11 +227,11 @@ fn stop_local_pipeline_inner(state: &LocalPipelineState) {
 pub fn check_mlx_setup() -> Result<String, String> {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/phucnt".to_string());
     let marker = format!(
-        "{}/Library/Application Support/My Translator/mlx-env/.setup_complete",
+        "{}/Library/Application Support/com.personal.translator.studio/mlx-env/.setup_complete",
         home
     );
     let venv_python = format!(
-        "{}/Library/Application Support/My Translator/mlx-env/bin/python3",
+        "{}/Library/Application Support/com.personal.translator.studio/mlx-env/bin/python3",
         home
     );
 

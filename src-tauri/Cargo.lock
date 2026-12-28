@@ -2401,14 +2401,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "my-translator"
-version = "0.10.14"
+name = "my-translator-studio"
+version = "0.10.15"
 dependencies = [
  "base64 0.22.1",
  "bzip2",
  "chrono",
  "cpal",
- "dirs",
  "futures-util",
  "hex",
  "http",
@@ -2426,6 +2425,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
+ "tempfile",
  "tokio",
  "tokio-tungstenite",
  "uuid",

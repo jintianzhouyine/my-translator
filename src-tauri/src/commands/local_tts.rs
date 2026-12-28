@@ -144,26 +144,10 @@ fn ensure_safe_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Default models root: `<config>/com.personal.translator/piper-models`.
-fn default_models_root() -> PathBuf {
-    let mut p = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-    p.push("com.personal.translator");
-    p.push("piper-models");
-    p
-}
-
 /// Resolve the active models root from settings (user-chosen dir, else default),
 /// creating it if missing.
 pub fn models_root(settings: &SettingsState) -> Result<PathBuf, String> {
-    let configured = {
-        let s = settings.0.lock().map_err(|_| "settings lock poisoned")?;
-        s.local_tts_models_dir.trim().to_string()
-    };
-    let root = if configured.is_empty() {
-        default_models_root()
-    } else {
-        PathBuf::from(configured)
-    };
+    let root = settings.models_path()?;
     std::fs::create_dir_all(&root).map_err(|e| format!("Failed to create models dir: {e}"))?;
     Ok(root)
 }
@@ -354,41 +338,18 @@ const MAX_EXTRACT_BYTES: u64 = 500_000_000;
 pub fn local_tts_models_dir_path(
     settings: tauri::State<'_, SettingsState>,
 ) -> Result<String, String> {
-    let configured = {
-        let s = settings.0.lock().map_err(|_| "settings lock poisoned")?;
-        s.local_tts_models_dir.trim().to_string()
-    };
-    let root = if configured.is_empty() {
-        default_models_root()
-    } else {
-        PathBuf::from(configured)
-    };
+    let root = settings.models_path()?;
     Ok(root.to_string_lossy().into_owned())
 }
 
 /// List the catalog with per-voice install state from the active models root.
-/// Also garbage-collects stale `.tmp-*` dirs and incomplete installs.
+/// Custom folders may be shared with the previous version. Listing must
+/// not delete its in-progress downloads or incomplete installs.
 #[tauri::command]
 pub async fn local_tts_list_models(
     settings: tauri::State<'_, SettingsState>,
 ) -> Result<Vec<VoiceInfo>, String> {
-    let root = models_root(&settings)?;
-    // GC: remove any leftover temp dirs and incomplete (crash-interrupted) installs.
-    if let Ok(rd) = std::fs::read_dir(&root) {
-        for entry in rd.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            let p = entry.path();
-            if !p.is_dir() {
-                continue;
-            }
-            if name.starts_with(".tmp-") {
-                let _ = std::fs::remove_dir_all(&p);
-            } else if CATALOG.iter().any(|v| v.id == name) && !is_installed(&p) {
-                let _ = std::fs::remove_dir_all(&p);
-            }
-        }
-    }
+    let root = settings.models_path()?;
     let mut list: Vec<VoiceInfo> = CATALOG
         .iter()
         .map(|v| {
@@ -511,13 +472,11 @@ async fn download_and_extract(
     id: &str,
     emit: &impl Fn(&str, u64, u64, Option<String>),
 ) -> Result<(), String> {
-    let tmp = root.join(format!(".tmp-{id}"));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).map_err(|e| format!("Failed to create temp dir: {e}"))?;
-    // Clean up temp dir on any early return.
-    let cleanup = || {
-        let _ = std::fs::remove_dir_all(&tmp);
-    };
+    // Keep temporary data private to this download, even with a shared models folder.
+    let tmp = tempfile::Builder::new()
+        .prefix(".studio-")
+        .tempdir_in(root)
+        .map_err(|e| format!("Failed to create temp dir: {e}"))?;
 
     let url = format!("{}/{}.tar.bz2", entry.base_url, entry.package);
     // Dedicated client: NO total timeout (large download), but bound connect + per-read so a
@@ -527,35 +486,27 @@ async fn download_and_extract(
         .read_timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|e| format!("client build failed: {e}"))?;
-    let resp = client.get(&url).send().await.map_err(|e| {
-        cleanup();
-        format!("Download request failed: {e}")
-    })?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Download request failed: {e}"))?;
     if !resp.status().is_success() {
-        cleanup();
         return Err(format!("Download HTTP {}", resp.status().as_u16()));
     }
     let total = resp.content_length().unwrap_or(entry.approx_size_bytes);
 
-    let archive_path = tmp.join("archive.tar.bz2");
+    let archive_path = tmp.path().join("archive.tar.bz2");
     let mut file = std::fs::File::create(&archive_path)
         .map_err(|e| format!("Failed to open temp file: {e}"))?;
     let mut hasher = Sha256::new();
     let mut received: u64 = 0;
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        let chunk = match chunk {
-            Ok(c) => c,
-            Err(e) => {
-                cleanup();
-                return Err(format!("Download interrupted: {e}"));
-            }
-        };
+        let chunk = chunk.map_err(|e| format!("Download interrupted: {e}"))?;
         hasher.update(&chunk);
-        if let Err(e) = file.write_all(&chunk) {
-            cleanup();
-            return Err(format!("Write failed: {e}"));
-        }
+        file.write_all(&chunk)
+            .map_err(|e| format!("Write failed: {e}"))?;
         received += chunk.len() as u64;
         emit("downloading", received, total, None);
     }
@@ -564,32 +515,25 @@ async fn download_and_extract(
     // Integrity gate: fail closed on checksum mismatch.
     let digest = hex::encode(hasher.finalize());
     if !digest.eq_ignore_ascii_case(entry.sha256) {
-        cleanup();
         return Err("Downloaded file failed integrity check (SHA-256 mismatch)".into());
     }
 
     emit("extracting", total, total, None);
-    let extract_dir = tmp.join("extract");
+    let extract_dir = tmp.path().join("extract");
     std::fs::create_dir_all(&extract_dir).map_err(|e| format!("mkdir failed: {e}"))?;
-    if let Err(e) = extract_archive(&archive_path, &extract_dir) {
-        cleanup();
-        return Err(e);
-    }
+    extract_archive(&archive_path, &extract_dir)?;
 
     // Atomic-ish install: clear any existing target, then rename into place.
     let final_dir = root.join(id);
     let _ = std::fs::remove_dir_all(&final_dir);
     if let Err(e) = std::fs::rename(&extract_dir, &final_dir) {
-        cleanup();
         return Err(format!("Failed to finalize model: {e}"));
     }
     // Mark complete only after files are in place.
     if let Err(e) = std::fs::write(final_dir.join(".complete"), b"1") {
         let _ = std::fs::remove_dir_all(&final_dir);
-        cleanup();
         return Err(format!("Failed to write completion marker: {e}"));
     }
-    cleanup();
     Ok(())
 }
 

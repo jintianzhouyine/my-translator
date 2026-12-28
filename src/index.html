@@ -1,97 +1,140 @@
 <!doctype html>
 <html lang="zh-CN">
-
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>我的翻译器</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+  <title>MyTranslator Studio</title>
   <link rel="stylesheet" href="styles/main.css" />
+  <link rel="stylesheet" href="styles/activities.css" />
+  <link rel="stylesheet" href="styles/settings.css" />
 </head>
 
 <body>
-  <!-- ═══════════════════ OVERLAY VIEW ═══════════════════ -->
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+    <symbol id="i-wave" viewBox="0 0 24 24"><path d="M2 10v4m5-9v14m5-17v20m5-15v10m5-7v4"/></symbol>
+    <symbol id="i-audio" viewBox="0 0 24 24"><path d="M5 3h9l5 5v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM14 3v6h5M8 14v2m3-4v6m3-5v4"/></symbol>
+    <symbol id="i-read" viewBox="0 0 24 24"><path d="M12 6c-3-2-6-2.5-10-2v15c4-.5 7 0 10 2 3-2 6-2.5 10-2V4c-4-.5-7 0-10 2Zm0 0v15"/></symbol>
+    <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.2 7M3 5v6h6m3-4v6l3 2"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M10 3l.5-1h3l.9 2.3 2.1.9 2.3-1 2.1 2.3-.9 2.1.8 2.1 2.2.8v2.7l-2.3.8-.9 2 .9 2.3-2 2-2.2-1-2.2.9-.8 2h-3l-.8-2-2.2-.9-2.2 1-2-2 .9-2.3-.9-2-2.3-.8v-2.7l2.2-.8.8-2.1-.9-2.1 2.1-2.3 2.3 1 2.1-.9ZM15.5 12.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0"/></symbol>
+    <symbol id="i-keyboard" viewBox="0 0 24 24"><path d="M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2M6 9h.2m3.8 0h.2m3.8 0h.2m3.8 0h.2M6 12h.2m3.8 0h.2m3.8 0h.2m3.8 0h.2M8 15h8"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M6 3h12l-2 3v4l3 3v2H5v-2l3-3V6ZM12 15v6"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M3 9V3h6m6 18h6v-6M9 9 3 3m12 12 6 6"/></symbol>
+    <symbol id="i-collapse" viewBox="0 0 24 24"><path d="M3 9h6V3m6 18v-6h6M9 9 3 3m12 12 6 6"/></symbol>
+    <symbol id="i-min" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+    <symbol id="i-engine" viewBox="0 0 24 24"><path d="M7 5h10q2 0 2 2v10q0 2-2 2H7q-2 0-2-2V7q0-2 2-2M9 9h6v6H9zM9 2v3m6-3v3m7 4h-3m3 6h-3m-4 7v-3m-6 3v-3m-7-4h3M2 9h3"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><path d="M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 1 1 19 0ZM3 12h18M12 2.5c-5.6 5-5.6 14 0 19 5.6-5 5.6-14 0-19Z"/></symbol>
+    <symbol id="i-sound" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zM16 9a4.5 4.5 0 0 1 0 6M19 5.5a9 9 0 0 1 0 13"/></symbol>
+    <symbol id="i-desktop" viewBox="0 0 24 24"><path d="M4 4h16q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V6q0-2 2-2M8 21h8m-4-4v4M6 13h3m3 0h6"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><path d="M10 8h9q2 0 2 2v9q0 2-2 2h-9q-2 0-2-2v-9q0-2 2-2M16 5q0-2-2-2H5Q3 3 3 5v9q0 2 2 2"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15m-8 4v7m4-7v7"/></symbol>
+    <symbol id="i-columns" viewBox="0 0 24 24"><path d="M4 4h16q1 0 1 1v14q0 1-1 1H4q-1 0-1-1V5q0-1 1-1M12 4v16"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.1m6.9 0h.1m6.9 0h.1"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2"/></symbol>
+    <symbol id="i-tune" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10m-18 10h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 11v5m0-9v.2"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l4 4L19 6"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V3M7 8l5-5 5 5M4 15v5h16v-5"/></symbol>
+  </svg>
+
   <div id="overlay-view" class="view active">
-    <!-- Drag Region (title bar area) -->
-    <div id="drag-region" data-tauri-drag-region>
-      <div class="control-bar" data-tauri-drag-region>
-        <button id="btn-settings" class="icon-btn" title="设置">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="3" />
-            <path
-              d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
-          </svg>
-          <span id="settings-badge" class="settings-badge" style="display:none"></span>
-        </button>
-
-        <!-- Activity switcher -->
-        <div class="activity-switcher">
-          <button class="activity-tab active" data-activity="live" title="实时翻译" type="button">
-            🎙 实时翻译<span id="live-tab-badge" class="live-tab-badge"></span>
-          </button>
-          <button class="activity-tab" data-activity="read" title="文本朗读（TTS）" type="button">📖 文本朗读</button>
-          <button class="activity-tab" data-activity="audio-file" title="翻译本地音频并导出字幕" type="button">🎧 音频翻译</button>
-          <button class="activity-tab" data-activity="library" title="已保存的翻译记录" type="button">📚 翻译记录</button>
-        </div>
-
-        <div class="toolbar-spacer" data-tauri-drag-region></div>
-
-        <button id="btn-window-mode" class="icon-btn" title="展开窗口">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <polyline points="15 3 21 3 21 9" />
-            <polyline points="9 21 3 21 3 15" />
-            <line x1="21" y1="3" x2="14" y2="10" />
-            <line x1="3" y1="21" x2="10" y2="14" />
-          </svg>
-        </button>
-
-        <button id="btn-pin" class="icon-btn active" title="窗口置顶（始终显示）">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M12 17v5" />
-            <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76z" />
-          </svg>
-        </button>
-
-        <button id="btn-close" class="icon-btn close-btn" title="关闭">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-            <line x1="18" y1="6" x2="6" y2="18" />
-            <line x1="6" y1="6" x2="18" y2="18" />
-          </svg>
-        </button>
+    <aside class="sidebar" data-tauri-drag-region>
+      <div class="brand" data-tauri-drag-region>
+        <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#i-wave"/></svg></span>
+        <span class="brand-type">MyTranslator<small>STUDIO</small></span>
       </div>
-    </div>
+      <nav class="activity-switcher" aria-label="工作台">
+        <button class="activity-tab active" data-activity="live" title="实时翻译">
+          <svg class="icon" aria-hidden="true"><use href="#i-wave"/></svg><span>实时翻译</span><i id="live-tab-badge"></i>
+        </button>
+        <button class="activity-tab" data-activity="audio-file" title="音频翻译">
+          <svg class="icon" aria-hidden="true"><use href="#i-audio"/></svg><span>音频翻译</span>
+        </button>
+        <button class="activity-tab" data-activity="read" title="文本朗读">
+          <svg class="icon" aria-hidden="true"><use href="#i-read"/></svg><span>文本朗读</span>
+        </button>
+        <button class="activity-tab" data-activity="library" title="翻译记录">
+          <svg class="icon" aria-hidden="true"><use href="#i-history"/></svg><span>翻译记录</span>
+        </button>
+      </nav>
+      <div class="sidebar-space" data-tauri-drag-region></div>
+      <div class="nav-bottom">
+        <button id="btn-shortcuts" title="快捷键"><svg class="icon" aria-hidden="true"><use href="#i-keyboard"/></svg><span>快捷键</span><kbd>?</kbd></button>
+        <button id="btn-settings" title="设置"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><span>设置</span><i id="settings-badge" style="display:none"></i></button>
+      </div>
+    </aside>
 
-    <!-- Transcript Area (Live activity panel) -->
-    <div id="transcript-container" class="activity-panel active" data-activity="live" data-tauri-drag-region>
-      <!-- Live status row: engine · state · languages · audio source -->
-      <div class="live-top-row">
+    <main>
+      <header id="drag-region" data-tauri-drag-region>
+        <h1 id="activity-title" data-tauri-drag-region>实时翻译</h1>
+        <div class="status-area" role="status">
+          <span id="status-indicator" class="status-dot disconnected"></span>
+          <span id="status-text">就绪</span>
+        </div>
+        <div class="window-actions">
+          <button id="btn-pin" class="icon-btn active" title="窗口置顶" aria-label="窗口置顶"><svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg></button>
+          <button id="btn-window-mode" class="icon-btn" title="切换为悬浮小窗" aria-label="切换为悬浮小窗"><svg class="icon" aria-hidden="true"><use href="#i-collapse"/></svg></button>
+          <i></i>
+          <button id="btn-minimize" class="icon-btn" title="最小化" aria-label="最小化"><svg class="icon" aria-hidden="true"><use href="#i-min"/></svg></button>
+          <button id="btn-close" class="icon-btn close-btn" title="关闭" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+        </div>
+      </header>
+      <div id="settings-warning" role="alert" hidden></div>
+
+      <div id="transcript-container" class="activity-panel active" data-activity="live">
         <div class="live-status-row">
-          <div class="engine-pill" id="engine-pill" title="点击切换翻译引擎">
-            <button class="engine-pill-btn active" data-engine-class="standard" type="button">
-              <span class="engine-pill-icon">☁️</span>
-              <span class="engine-pill-label">标准模式</span>
-            </button>
-            <button class="engine-pill-btn" data-engine-class="openai" type="button">
-              <span class="engine-pill-icon">⚡</span>
-              <span class="engine-pill-label">OpenAI</span>
-            </button>
-            <button class="engine-pill-btn" data-engine-class="qwen" type="button">
-              <span class="engine-pill-icon">🌏</span>
-              <span class="engine-pill-label">Qwen</span>
-            </button>
+          <div class="route-field" id="engine-pill">
+            <svg class="icon" aria-hidden="true"><use href="#i-engine"/></svg>
+            <div class="route-value">
+              <label for="btn-engine">翻译引擎</label>
+              <button id="btn-engine" aria-expanded="false" aria-controls="engine-options"><span id="engine-name">Soniox</span><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></button>
+            </div>
+            <div id="engine-options" class="popover" style="display:none">
+              <button class="engine-pill-btn" data-engine-class="standard">Soniox<small>实时字幕与双向翻译</small></button>
+              <button class="engine-pill-btn" data-engine-class="qwen">Qwen<small>双向通话与术语词典</small></button>
+              <button class="engine-pill-btn" data-engine-class="openai">OpenAI Realtime<small>实时字幕</small></button>
+              <button class="engine-pill-btn" data-engine-class="local">本地 MLX<small>仅限 Apple Silicon Mac</small></button>
+            </div>
           </div>
-          <div class="status-area">
-            <span id="status-indicator" class="status-dot disconnected"></span>
-            <span id="status-text" class="status-text">就绪</span>
+          <div class="route-field language-field">
+            <svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg>
+            <div class="route-value">
+              <span id="direction-name">翻译语言</span>
+              <button id="btn-languages" title="更改翻译方向和语言" aria-expanded="false" aria-controls="language-options">
+                <span id="live-lang">自动检测 → 越南语</span><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>
+              </button>
+            </div>
+            <form id="language-options" class="popover" style="display:none">
+              <label id="quick-direction">翻译方式<select id="quick-type"></select></label>
+              <div class="field-row">
+                <label class="field"><span id="quick-from-label">原文</span><select id="quick-from"></select></label>
+                <label class="field"><span id="quick-to-label">译文</span><select id="quick-to"></select></label>
+              </div>
+              <p class="hint" id="quick-hint" role="status"></p>
+              <div class="quick-actions">
+                <button type="button" id="btn-language-settings">详细设置</button>
+                <button type="submit" class="primary-btn">应用</button>
+              </div>
+            </form>
           </div>
-          <span id="live-lang" class="live-lang" title="翻译语言（可在设置中更改）"></span>
-          <select id="select-audio-source" class="source-select" title="音频来源（⌘1/2/3）">
-            <option value="system">🔊 系统声音</option>
-            <option value="microphone">🎤 麦克风</option>
-            <option value="both">🔊+🎤 两者</option>
-          </select>
+          <div class="route-field">
+            <svg class="icon" aria-hidden="true"><use href="#i-sound"/></svg>
+            <div class="route-value">
+              <label for="select-audio-source">音频来源</label>
+              <div class="source-box">
+                <select id="select-audio-source" title="音频来源">
+                  <option value="system">系统声音</option>
+                  <option value="microphone">麦克风</option>
+                  <option value="both">系统 + 麦克风</option>
+                </select>
+                <button id="btn-call-devices" hidden>通话设备</button><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>
+              </div>
+            </div>
+          </div>
+          <button id="btn-engine-settings" class="icon-btn" title="翻译设置" aria-label="翻译设置"><svg class="icon" aria-hidden="true"><use href="#i-tune"/></svg></button>
         </div>
         <section id="qwen-audio-controls" class="qwen-audio-controls" aria-label="发给对方的声音" hidden>
           <div class="qwen-mix-row">
@@ -109,146 +152,88 @@
           </div>
           <p id="qwen-mix-status" class="qwen-mix-status" role="status">将翻译后的语音发给对方。</p>
         </section>
-      </div>
 
-      <div id="transcript-content" data-tauri-drag-region>
-        <div class="transcript-placeholder">
-          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
-            opacity="0.4">
-            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
-            <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-            <line x1="12" y1="19" x2="12" y2="23" />
-            <line x1="8" y1="23" x2="16" y2="23" />
-          </svg>
-          <p>点击 ▶ 开始翻译</p>
-        </div>
-      </div>
-      <!-- Live action row: primary start/stop + pause + TTS + overflow menu -->
-      <div class="live-action-row">
-        <button id="btn-start" class="primary-action-btn" title="开始／停止（⌘↩）">
-          <svg id="icon-play" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-            <polygon points="5 3 19 12 5 21 5 3" />
-          </svg>
-          <svg id="icon-stop" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="display:none">
-            <rect x="4" y="4" width="16" height="16" rx="2" />
-          </svg>
-          <span id="btn-start-label">开始</span>
-        </button>
-
-        <button id="btn-pause" class="action-btn" title="暂停（保留当前会话）" disabled>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-            <rect x="6" y="4" width="4" height="16" rx="1" />
-            <rect x="14" y="4" width="4" height="16" rx="1" />
-          </svg>
-        </button>
-
-        <button id="btn-tts" class="tts-action-btn" title="朗读译文（⌘T）">
-          <svg id="icon-tts-off" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-            <line x1="9" y1="10" x2="15" y2="10" />
-          </svg>
-          <svg id="icon-tts-on" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="display:none">
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-            <path d="M9 10h2" /><path d="M13 8v4" /><path d="M15 10h1" />
-          </svg>
-          <span class="tts-label">朗读</span>
-        </button>
-
-        <div class="more-menu-wrap">
-          <button id="btn-more" class="icon-btn" title="更多">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-              <circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" />
-            </svg>
-          </button>
-          <div id="more-menu" class="more-menu" style="display:none">
-            <button id="btn-copy" class="more-menu-item" type="button">📋 复制字幕</button>
-            <button id="btn-clear" class="more-menu-item" type="button">🗑 清空字幕</button>
-            <div class="more-menu-sep"></div>
-            <div class="more-menu-label">显示设置</div>
-            <button id="btn-bilingual-subtitles" class="more-menu-item" type="button" aria-pressed="true">✓ 双语字幕（原文＋译文）</button>
-            <button id="btn-desktop-subtitle" class="more-menu-item" type="button" aria-pressed="false">桌面字幕</button>
-            <button id="btn-desktop-subtitle-lock" class="more-menu-item" type="button" aria-pressed="false">锁定桌面字幕（鼠标穿透）</button>
-            <div class="floating-controls">
-              <div class="font-controls">
-                <button id="btn-font-down" class="float-btn" title="缩小应用内字幕字号">A−</button>
-                <span id="font-size-display" class="font-size-label">16</span>
-                <button id="btn-font-up" class="float-btn" title="放大应用内字幕字号">A+</button>
-              </div>
-              <div class="color-controls">
-                <button class="color-dot active" data-color="#ffffff" title="白色" style="background:#ffffff;"></button>
-                <button class="color-dot" data-color="#ffd700" title="黄色" style="background:#ffd700;"></button>
-                <button class="color-dot" data-color="#00e5ff" title="青色" style="background:#00e5ff;"></button>
-              </div>
-              <button id="btn-view-mode" class="float-btn" title="切换双栏对照">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <rect x="3" y="3" width="7" height="18" rx="1" />
-                  <rect x="14" y="3" width="7" height="18" rx="1" />
-                </svg>
-              </button>
+        <section class="transcript-board">
+          <div class="board-bar">
+            <div class="subtitle-switch" role="group" aria-label="字幕显示方式">
+              <button id="btn-bilingual-subtitles" aria-pressed="true">双语对照</button>
+              <button id="btn-translation-only" aria-pressed="false">仅译文</button>
+              <button id="btn-view-mode" title="双栏对照" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-columns"/></svg>分栏</button>
             </div>
-            <div class="more-menu-sep"></div>
-            <button id="btn-compact" class="more-menu-item" type="button">⤢ 精简模式 — 隐藏工具栏</button>
-            <button id="btn-auto-hide" class="more-menu-item" type="button">✓ 翻译时自动隐藏工具栏</button>
-            <button id="btn-shortcuts" class="more-menu-item" type="button">⌨️ 快捷键</button>
+            <div class="board-tools">
+              <button id="btn-copy" class="icon-btn" title="复制字幕" aria-label="复制字幕"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg></button>
+              <button id="btn-clear" class="icon-btn" title="清空屏幕字幕，保留翻译记录" aria-label="清空屏幕字幕，保留翻译记录"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></button>
+              <div class="more-menu-wrap">
+                <button id="btn-more" class="icon-btn" title="更多选项" aria-label="更多选项"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></button>
+                <div id="more-menu" class="popover" style="display:none">
+                  <div class="menu-label">字幕外观</div>
+                  <div class="floating-controls">
+                    <button id="btn-font-down" title="缩小字号">A−</button>
+                    <span id="font-size-display">16</span>
+                    <button id="btn-font-up" title="放大字号">A+</button>
+                    <button class="color-dot active" data-color="#202740" title="深蓝色" style="background:#202740"></button>
+                    <button class="color-dot" data-color="#ffffff" title="白色" style="background:#fff"></button>
+                    <button class="color-dot" data-color="#ffd700" title="黄色" style="background:#ffd700"></button>
+                    <button class="color-dot" data-color="#00e5ff" title="青色" style="background:#00e5ff"></button>
+                  </div>
+                  <button id="btn-display-settings">字幕样式与位置</button>
+                  <button id="btn-desktop-subtitle-lock" aria-pressed="false">锁定桌面字幕（鼠标穿透）</button>
+                  <hr>
+                  <button id="btn-compact">精简模式</button>
+                  <button id="btn-auto-hide">翻译时自动隐藏工具栏</button>
+                </div>
+              </div>
+            </div>
           </div>
+
+          <div class="transcript-stage">
+            <div class="transcript-placeholder" data-tauri-drag-region>
+              <div class="signal" aria-hidden="true"><div class="signal-core"><svg class="icon" aria-hidden="true"><use href="#i-wave"/></svg></div></div>
+              <h2 id="empty-title">等待开始翻译</h2>
+              <p id="empty-hint">开始后，识别的原文和译文会显示在这里</p>
+              <button id="engine-picker" style="display:none">选择翻译引擎并配置密钥 <svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></button>
+            </div>
+            <div id="transcript-content" tabindex="0" aria-label="实时字幕"></div>
+          </div>
+
+          <div class="live-action-row">
+            <div class="duration"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span id="live-duration">00:00:00</span></div>
+            <div class="transport">
+              <button id="btn-start" class="primary-action-btn">
+                <svg id="icon-play" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M5 5q0-3 3-1l12 7q2 1 0 2L8 20q-3 2-3-1z"/></svg>
+                <svg id="icon-stop" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" style="display:none"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>
+                <span id="btn-start-label">开始翻译</span>
+              </button>
+              <button id="btn-pause" title="暂停并保留会话" hidden>暂停</button>
+              <button id="btn-end" hidden>结束</button>
+            </div>
+            <div class="live-tools">
+              <button id="btn-tts" title="朗读译文"><svg class="icon" aria-hidden="true"><use href="#i-sound"/></svg><span>朗读</span></button>
+              <button id="btn-desktop-subtitle" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-desktop"/></svg><span>桌面字幕</span></button>
+            </div>
+          </div>
+        </section>
+        <div class="compact-strip" data-tauri-drag-region>
+          <button id="btn-show-tools">显示工具栏</button>
         </div>
       </div>
-
-      <!-- Engine picker — shown only until an engine has been chosen. -->
-      <div id="engine-picker" class="engine-picker" style="display:none">
-        <p class="engine-picker-title">选择翻译模式</p>
-        <div class="engine-cards">
-          <button class="engine-card" data-engine-class="standard" type="button">
-            <div class="engine-card-icon">☁️</div>
-            <div class="engine-card-name">标准模式</div>
-            <div class="engine-card-meta">Soniox／本地 · 约 0.12 美元／小时</div>
-            <ul class="engine-card-feats">
-              <li>70 多种语言</li>
-              <li>双向翻译</li>
-              <li>可选朗读服务</li>
-            </ul>
-          </button>
-          <button class="engine-card" data-engine-class="openai" type="button">
-            <div class="engine-card-icon">⚡</div>
-            <div class="engine-card-name">OpenAI Realtime</div>
-            <div class="engine-card-meta">约 4 美元／小时 · 仅字幕</div>
-            <ul class="engine-card-feats">
-              <li>13 种语言</li>
-              <li>字幕连续更新</li>
-              <li>译文更自然</li>
-            </ul>
-          </button>
-          <button class="engine-card" data-engine-class="qwen" type="button">
-            <div class="engine-card-icon">🌏</div>
-            <div class="engine-card-name">Qwen3.8 实时通话翻译</div>
-            <div class="engine-card-meta">云端 · 按使用量计费</div>
-            <ul class="engine-card-feats">
-              <li>60 种字幕语言 · 29 种译音语言</li>
-              <li>双向通话与术语词典</li>
-              <li>阿里云百炼（北京／新加坡）</li>
-            </ul>
-          </button>
-        </div>
-        <p class="engine-picker-hint">可通过工具栏中的引擎按钮切换模式。</p>
-      </div>
-    </div>
-
     <!-- Read activity panel — paste Vietnamese text, hear it read aloud -->
     <div id="read-panel" class="activity-panel" data-activity="read">
       <!-- Quick-pick: change voice without leaving the panel -->
       <div class="read-quick-row">
-        <span class="read-quick-label">声音：</span>
+        <span class="read-quick-label">朗读声音</span>
         <select id="read-voice-quick" class="source-select"></select>
-        <button id="btn-read-tts-settings" class="read-quick-more" type="button" title="打开完整朗读设置">更多设置…</button>
+        <button id="btn-read-tts-settings" class="read-quick-more" type="button" title="打开完整朗读设置">朗读设置</button>
       </div>
       <textarea id="read-input" placeholder="粘贴或输入要朗读的文本，请选择与文本语言匹配的声音…"></textarea>
       <div id="read-output" class="read-output" style="display:none"></div>
       <div class="read-progress-bar"><div id="read-progress-fill"></div></div>
       <div class="read-controls">
-        <button id="btn-read-play" class="read-btn read-btn-primary" type="button">▶ 朗读</button>
-        <button id="btn-read-pause" class="read-btn" type="button" style="display:none">⏸ 暂停</button>
-        <button id="btn-read-stop" class="read-btn" type="button" style="display:none">⏹ 停止</button>
+        <button id="btn-read-play" class="read-btn read-btn-primary" type="button">开始朗读</button>
+        <button id="btn-read-pause" class="read-btn" type="button" style="display:none">暂停</button>
+        <button id="btn-read-stop" class="read-btn" type="button" style="display:none">停止</button>
         <span id="read-progress" class="read-progress"></span>
+        <span id="read-count">0 字符</span>
       </div>
       <div id="read-hint" class="read-hint"></div>
     </div>
@@ -258,12 +243,13 @@
         <div class="audio-file-file-row">
           <input id="input-audio-file" type="file" accept=".wav,.mp3,.m4a,.aac,.flac,.ogg" hidden />
           <input id="input-audio-file-parts" type="file" accept=".wav,.mp3,.m4a,.aac,.flac,.ogg" multiple hidden />
-          <button id="btn-audio-file-choose" class="read-btn" type="button">选择本地音频</button>
+          <button id="btn-audio-file-choose" class="read-btn" type="button"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>选择本地音频</button>
           <div class="audio-file-file-info">
             <strong id="audio-file-name">尚未选择音频</strong>
             <span id="audio-file-metadata">WAV、MP3、M4A、AAC、FLAC、OGG · 超大或长音频自动分段</span>
           </div>
         </div>
+        <details id="audio-advanced"><summary>分段与重试设置</summary>
         <div class="audio-file-split-section">
           <div class="audio-file-split-heading">
             <strong>分段处理</strong>
@@ -289,6 +275,12 @@
           </div>
         </div>
         <div class="audio-file-options">
+          <label>处理方式<select id="select-audio-file-parallelism"><option value="2" selected>加速 · 最多 2 段并行</option><option value="1">稳定 · 单段依次处理</option></select></label>
+          <label>失败后自动重试<select id="select-audio-file-retries"><option value="2" selected>最多重试 2 次</option><option value="1">最多重试 1 次</option><option value="0">不自动重试</option></select></label>
+        </div>
+        <p class="hint">加速模式将自动分段的音频进一步切成最多 2 分钟的小段，并行处理。单段模式耗时约为音频时长。手动导入按文件边界处理，重试沿用本轮语言和词典。</p>
+        </details>
+        <div class="audio-file-options">
           <label>翻译为<select id="select-audio-file-language" aria-label="音频翻译目标语言"></select></label>
           <label>使用已保存的词典<select id="select-audio-file-glossary">
             <option value="none">不使用词典</option>
@@ -297,11 +289,7 @@
           </select></label>
           <button id="btn-audio-file-settings" class="btn-secondary small" type="button">百炼与词典设置</button>
         </div>
-        <div class="audio-file-options">
-          <label>处理方式<select id="select-audio-file-parallelism"><option value="2" selected>加速 · 最多 2 段并行</option><option value="1">稳定 · 单段依次处理</option></select></label>
-          <label>失败后自动重试<select id="select-audio-file-retries"><option value="2" selected>最多重试 2 次</option><option value="1">最多重试 1 次</option><option value="0">不自动重试</option></select></label>
-        </div>
-        <p class="audio-file-disclosure">沿用当前 Qwen 模型。加速模式会将非手动导入文件细分为最多 2 分钟的片段，并行处理；单段模式约需原音频时长，实际耗时受网络和服务限流影响。已切分文件按文件边界处理。音频在点击开始后发送至已配置的阿里云百炼；重试沿用本轮语言和词典，会重复调用失败片段，可能再次计费。</p>
+        <p class="audio-file-disclosure">点击开始后，音频将发送至阿里云百炼（Qwen）。重试会再次提交失败片段，可能重复计费。</p>
         <div class="audio-file-actions">
           <button id="btn-audio-file-start" class="read-btn read-btn-primary" type="button" disabled>开始翻译</button>
           <button id="btn-audio-file-retry-failed" class="read-btn" type="button" hidden>重试未完成片段</button>
@@ -380,83 +368,39 @@
       </div>
     </div>
 
-    <!-- Resize Handle -->
-    <div id="resize-handle"></div>
+    </main>
   </div>
 
-  <!-- ═══════════════════ SETTINGS VIEW ═══════════════════ -->
   <div id="settings-view" class="view">
-    <div id="settings-drag" data-tauri-drag-region>
-      <div class="settings-header">
-        <button id="btn-back" class="icon-btn" title="返回">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <line x1="19" y1="12" x2="5" y2="12" />
-            <polyline points="12 19 5 12 12 5" />
-          </svg>
-        </button>
-        <h2>设置</h2>
-        <button id="btn-save-settings-top" class="icon-btn save-btn-top" title="保存并关闭">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <polyline points="20 6 9 17 4 12" />
-          </svg>
-        </button>
-      </div>
-    </div>
-
-    <div class="settings-body">
-      <!-- Settings Home — 2-level wizard: cards navigate to detail screens -->
-      <div class="settings-tab-content active" id="settings-home">
-        <button class="settings-card" data-screen="tab-translation" id="card-translation">
-          <span class="settings-card-icon">🌐</span>
-          <span class="settings-card-text">
-            <span class="settings-card-title">翻译引擎</span>
-            <span class="settings-card-sub" id="card-translation-sub">—</span>
-          </span>
-          <span class="settings-card-chevron">›</span>
-        </button>
-        <button class="settings-card" data-screen="tab-tts" id="card-tts">
-          <span class="settings-card-icon">🔊</span>
-          <span class="settings-card-text">
-            <span class="settings-card-title">语音朗读（TTS）</span>
-            <span class="settings-card-sub" id="card-tts-sub">—</span>
-          </span>
-          <span class="settings-card-chevron">›</span>
-        </button>
-        <button class="settings-card" data-screen="tab-display" id="card-display">
-          <span class="settings-card-icon">🎨</span>
-          <span class="settings-card-text">
-            <span class="settings-card-title">显示设置</span>
-            <span class="settings-card-sub" id="card-display-sub">应用内字幕与桌面字幕</span>
-          </span>
-          <span class="settings-card-chevron">›</span>
-        </button>
-        <button class="settings-card" data-screen="tab-about" id="card-about">
-          <span class="settings-card-icon">ℹ️</span>
-          <span class="settings-card-text">
-            <span class="settings-card-title">关于</span>
-            <span class="settings-card-sub" id="card-about-sub">版本与更新</span>
-          </span>
-          <span class="settings-card-chevron">›</span>
-        </button>
-      </div>
-
+    <header id="settings-drag" data-tauri-drag-region>
+      <button id="btn-back"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>返回</button>
+      <h1 id="settings-title" data-tauri-drag-region>设置</h1>
+      <button id="btn-save-settings-top" class="primary-btn"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>保存并关闭</button>
+    </header>
+    <div class="settings-layout">
+      <nav id="settings-home" aria-label="设置分类">
+        <button class="settings-card" data-screen="tab-translation" id="card-translation"><svg class="icon" aria-hidden="true"><use href="#i-engine"/></svg>翻译引擎</button>
+        <button class="settings-card" data-screen="tab-tts" id="card-tts"><svg class="icon" aria-hidden="true"><use href="#i-sound"/></svg>语音朗读</button>
+        <button class="settings-card" data-screen="tab-display" id="card-display"><svg class="icon" aria-hidden="true"><use href="#i-desktop"/></svg>字幕显示</button>
+        <button class="settings-card" data-screen="tab-about" id="card-about"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>关于与更新</button>
+      </nav>
+      <div class="settings-body">
       <!-- Detail: Translation -->
       <div class="settings-tab-content" id="tab-translation">
-        <button class="settings-back-row" data-screen="settings-home">‹ 返回设置</button>
         <div class="settings-section">
           <span class="field-label">翻译引擎</span>
           <select id="select-translation-mode">
-            <option value="soniox">☁️ Soniox</option>
-            <option value="local">🖥️ 本地 MLX</option>
-            <option value="openai">⚡ OpenAI Realtime</option>
-            <option value="qwen">🌏 Qwen3.8 实时通话翻译</option>
+            <option value="soniox">Soniox</option>
+            <option value="local">本地 MLX</option>
+            <option value="openai">OpenAI Realtime</option>
+            <option value="qwen">Qwen3.8 实时通话翻译</option>
           </select>
           <p class="hint" id="hint-mode-soniox">云端 · 70 多种语言 · 约 0.12 美元／小时</p>
           <p class="hint" id="hint-mode-local" style="display:none">离线 · 免费 · 约 3–4 秒延迟</p>
           <p class="hint" id="hint-mode-openai" style="display:none">云端 · 13 种语言 · 仅字幕</p>
           <p class="hint" id="hint-mode-qwen" style="display:none">云端 · 双向通话 · 我的译音发给对方，对方的话显示字幕</p>
           <div id="openai-cost-warning" class="cost-warning" style="display:none">
-            ⚠️ 约 4 美元／小时，费用高于 Soniox，由你的 OpenAI 账户支付。
+            约 4 美元／小时，费用高于 Soniox，由你的 OpenAI 账户支付。
           </div>
         </div>
 
@@ -528,7 +472,7 @@
             <p class="hint">密钥和业务空间须属于所选地域。使用 Qwen3.8-LiveTranslate。</p>
           </div>
 
-          <div class="settings-section">
+          <div class="settings-section call-only">
             <label class="checkbox-option">
               <input type="checkbox" id="check-qwen-duplex" checked />
               <span class="checkbox-label">双向通话：将我的话翻译后发给对方</span>
@@ -547,7 +491,7 @@
             <p class="hint">自动识别说话语言；字幕支持 60 种语言，译音支持 29 种语言。</p>
           </div>
 
-          <div class="settings-section">
+          <div class="settings-section call-only">
             <div class="terms-header">
               <span class="field-label">通话音频设备</span>
               <button type="button" id="btn-qwen-refresh-devices" class="btn-secondary small">刷新设备</button>
@@ -851,11 +795,10 @@
 
       <!-- Tab: Display -->
       <div class="settings-tab-content" id="tab-display">
-        <button class="settings-back-row" data-screen="settings-home">‹ 返回设置</button>
         <div class="settings-section">
           <div class="section-label">应用内字幕</div>
           <div class="slider-field">
-            <label class="field-label" for="range-opacity">窗口不透明度</label>
+            <label class="field-label" for="range-opacity">悬浮小窗不透明度</label>
             <input type="range" id="range-opacity" min="20" max="100" value="85" />
             <span id="opacity-value" class="range-value">85%</span>
           </div>
@@ -873,7 +816,7 @@
             <input type="checkbox" id="check-show-original" checked />
             <span class="checkbox-label">双语字幕（原文＋译文）</span>
           </label>
-          <p class="hint">即时生效并保存；关闭后仅显示译文。也可在实时字幕的「更多」菜单中切换，使用双栏对照按钮可并排阅读。原文和译文可能先后到达，会自动补齐。</p>
+          <p class="hint">即时生效并保存；关闭后仅显示译文。也可在实时翻译页切换双语、仅译文或分栏。原文和译文可能先后到达，会自动补齐。</p>
         </div>
         <div class="settings-section" id="section-desktop-subtitle">
           <div class="section-label">桌面字幕</div>
@@ -881,7 +824,7 @@
             <input type="checkbox" id="check-desktop-subtitle" />
             <span class="checkbox-label">显示桌面字幕</span>
           </label>
-          <p class="hint">字幕悬浮在其他应用上方，可拖动调整位置。也可从实时页的「更多」菜单开关。</p>
+          <p class="hint">字幕悬浮在其他应用上方，可拖动调整位置。也可通过实时翻译页右下角的「桌面字幕」开关。</p>
           <div class="subtitle-settings-grid">
             <section class="subtitle-settings-group" aria-labelledby="subtitle-display-title">
               <h3 id="subtitle-display-title">显示与分栏</h3>
@@ -998,7 +941,6 @@
 
       <!-- Tab: TTS -->
       <div class="settings-tab-content" id="tab-tts">
-        <button class="settings-back-row" data-screen="settings-home">‹ 返回设置</button>
         <div class="settings-section">
           <span class="field-label">朗读服务</span>
           <select id="select-tts-provider">
@@ -1142,7 +1084,7 @@
             <span class="field-label">模型文件夹</span>
             <div class="input-group">
               <input type="text" id="input-local-models-dir" placeholder="正在获取路径…" readonly title="语音模型存储的完整路径" />
-              <button id="btn-local-change-dir" class="icon-btn small" title="更改存储位置" type="button">📁</button>
+              <button id="btn-local-change-dir" class="icon-btn small" title="更改存储位置" type="button"><svg class="icon" aria-hidden="true"><use href="#i-audio"/></svg></button>
               <button id="btn-local-reset-dir" class="icon-btn small" title="恢复默认存储位置" type="button">↺</button>
             </div>
             <p class="hint">下载的语音模型保存在此处，下载完成后可完全离线使用。</p>
@@ -1225,10 +1167,9 @@
 
       <!-- Tab: About -->
       <div class="settings-tab-content" id="tab-about">
-        <button class="settings-back-row" data-screen="settings-home">‹ 返回设置</button>
         <div class="settings-section about-info">
           <div class="about-app-header">
-            <span class="about-app-name">我的翻译器</span>
+            <span class="about-app-name">MyTranslator Studio</span>
             <span class="about-app-version" id="about-version">读取版本中…</span>
           </div>
           <p class="hint">适用于 macOS 和 Windows 的实时语音翻译工具</p>
@@ -1285,12 +1226,12 @@
       </div>
     </div>
   </div>
-  <!-- ═══════════════════ SESSIONS VIEW ═══════════════════ -->
+  </div>
 
   <!-- ═══════════════════ SHORTCUT SHEET ═══════════════════ -->
   <div id="shortcut-sheet" class="modal-overlay" style="display:none">
     <div class="modal-card shortcut-card">
-      <h3 class="shortcut-title">⌨️ 快捷键</h3>
+      <div class="terms-header"><h3>快捷键</h3><button id="btn-close-shortcuts" class="icon-btn" title="关闭快捷键" aria-label="关闭快捷键"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
       <table class="shortcut-table">
         <tr><td><kbd>⌘↩</kbd></td><td>开始／停止翻译</td></tr>
         <tr><td><kbd>⌘1</kbd> / <kbd>⌘2</kbd> / <kbd>⌘3</kbd></td><td>音频来源：系统声音／麦克风／两者</td></tr>

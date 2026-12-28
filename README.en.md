@@ -1,8 +1,4 @@
 <p align="center">
-  <img src="banner.png?v=2" alt="My Translator — Real-time speech translation and bilingual captions">
-</p>
-
-<p align="center">
   <a href="README.md">简体中文</a> · <strong>English</strong>
 </p>
 
@@ -15,22 +11,26 @@
   <img src="https://img.shields.io/github/stars/jintianzhouyine/my-translator?style=flat&color=yellow" alt="Repository stars">
 </p>
 
-# My Translator
+# MyTranslator Studio
 
 A Tauri 2 desktop tool for **live bilingual captions, translated speech for two-way calls, and audio file translation**. Capture system audio or your microphone and use your own cloud service credentials for recognition and translation, or try experimental local translation on Apple Silicon.
 
 Install the app on your own computer to read translated captions of the other person's speech or send your translated voice into a meeting through a virtual microphone. The app interface is currently primarily Chinese; project documentation is available in Chinese and English.
 
-[Download](https://github.com/jintianzhouyine/my-translator/releases/latest) · [Documentation](docs/README.en.md) · [Report an issue](https://github.com/jintianzhouyine/my-translator/issues)
+**[Studio 0.10.15](docs/releases/v0.10.15.en.md)** installs alongside the original MyTranslator on Windows. It imports your previous settings once and saves future edits separately. Use the [local Windows build instructions](docs/releasing.en.md) to package this source tree.
+
+![Studio live translation workspace](docs/images/studio-workspace.png)
+
+[Published releases](https://github.com/jintianzhouyine/my-translator/releases/latest) · [Documentation](docs/README.en.md) · [Report an issue](https://github.com/jintianzhouyine/my-translator/issues)
 
 ## Download and installation
 
-Current release installers target:
+Studio installer names follow these patterns.
 
 | Computer | Installer |
 | --- | --- |
-| Mac with Apple Silicon (M-series) | `MyTranslator_<version>_aarch64.dmg` |
-| Windows with 64-bit Intel / AMD | `MyTranslator_<version>_x64-setup.exe` |
+| Mac with Apple Silicon (M-series) | `MyTranslatorStudio_<version>_aarch64.dmg` |
+| Windows with 64-bit Intel / AMD | `MyTranslatorStudio_<version>_x64-setup.exe` |
 
 Use the release's `SHA256SUMS` to verify installers. The in-app update check reads this repository's published releases and directs you to download manually; new releases are built manually through GitHub Actions. The older Windows ARM64 installer remains in [v0.10.0](https://github.com/jintianzhouyine/my-translator/releases/tag/v0.10.0). New Windows ARM64 and Mac Intel installers are not currently provided.
 
@@ -58,7 +58,7 @@ Their speech → capture meeting audio → recognition and translation → local
 ```
 
 - Choose separate languages for what the other person hears and what you read. Input language is detected automatically.
-- Independently control **original microphone audio, translated speech, and each volume** in the top-right of the Live page.
+- Independently control **original microphone audio, translated speech, and each volume** in the 发给对方 row on the Live page.
 - Set the virtual input as the system default microphone, then restore recorded audio devices on pause, stop, failed startup, or normal exit. After a forced process exit, recovery is attempted at the next launch.
 - Automatic pairing supports BlackHole on macOS and standard VB-CABLE names on Windows, including A/B/C/D; other devices can use manual routing.
 - Turn off two-way calling for captions only, without a virtual microphone.
@@ -110,13 +110,13 @@ cd my-translator
 npm ci
 ```
 
-On Windows x64, also prepare the speech libraries before building:
+On Windows x64, prepare the speech libraries and start the app in the same PowerShell session.
 
 ```powershell
 ./scripts/prepare-windows-x64.ps1
 ```
 
-After setup, start the app:
+Run the following command to start the app.
 
 ```bash
 npm run dev

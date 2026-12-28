@@ -1,8 +1,7 @@
 /**
  * UI Shell — activity-first navigation for the main overlay window.
  *
- * Owns WHICH activity panel (live | read | library) is visible and the
- * top-bar switcher state. Side effects of entering/leaving an activity
+ * Owns the visible activity and sidebar selection. Side effects of entering/leaving an activity
  * (pausing the live session, draining TTS, rendering the session list)
  * stay in app.js, which listens for the `activity-changed` CustomEvent
  * dispatched from here.
@@ -22,7 +21,10 @@ export function setActivity(id) {
     currentActivity = id;
 
     document.querySelectorAll('.activity-tab').forEach((btn) => {
-        btn.classList.toggle('active', btn.dataset.activity === id);
+        const active = btn.dataset.activity === id;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-current', active ? 'page' : 'false');
+        if (active) document.getElementById('activity-title').textContent = btn.title;
     });
     document.querySelectorAll('.activity-panel').forEach((p) => {
         p.classList.toggle('active', p.dataset.activity === id);
@@ -43,6 +45,7 @@ export function setLiveBadge(on) {
 
 export function initShell() {
     document.querySelectorAll('.activity-tab').forEach((btn) => {
+        btn.setAttribute('aria-current', btn.dataset.activity === currentActivity ? 'page' : 'false');
         btn.addEventListener('click', () => setActivity(btn.dataset.activity));
     });
     document.body.classList.add('activity-live');
@@ -53,32 +56,27 @@ export function initShell() {
 }
 
 /* ── Chrome hide/show — ONE mechanism for manual Compact and auto-hide ──
- * Reuses the existing compact CSS (drag-region.compact-hidden +
- * overlay.compact-mode with its hover-reveal). Manual compact wins over
- * the auto watcher: interactions never un-hide a manually compacted UI. */
+ * Manual compact stays enabled until explicitly dismissed. */
 
 const AUTO_HIDE_IDLE_MS = 3000;
 
 let manualCompact = false;
 let chromeHidden = false;
 let autoWatching = false;
-let autoHideEnabled = localStorage.getItem('auto_hide_toolbar') !== '0'; // default ON
+let autoHideEnabled = localStorage.getItem('auto_hide_toolbar') === '1';
 let idleTimer = null;
 let lastInteract = 0;
 
 function setChromeHidden(hide) {
     chromeHidden = hide;
-    document.getElementById('drag-region')?.classList.toggle('compact-hidden', hide);
     document.getElementById('overlay-view')?.classList.toggle('compact-mode', hide);
-    document.querySelector('.live-status-row')?.classList.toggle('chrome-hidden', hide);
-    document.querySelector('.live-action-row')?.classList.toggle('chrome-hidden', hide);
 }
 
 function armIdleTimer() {
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
         if (autoWatching && autoHideEnabled && !manualCompact &&
-            currentActivity === 'live' && !anyMenuOpen()) {
+            currentActivity === 'live' && !anyMenuOpen() && !document.querySelector('#settings-view.active')) {
             setChromeHidden(true);
         }
     }, AUTO_HIDE_IDLE_MS);
@@ -108,7 +106,7 @@ export function stopAutoHideWatch() {
 
 /** Manual Compact from the ⋯ menu — sticky until toggled back. */
 export function toggleManualCompact() {
-    manualCompact = !manualCompact;
+    manualCompact = !chromeHidden;
     setChromeHidden(manualCompact);
     return manualCompact;
 }
@@ -120,48 +118,57 @@ export function isAutoHideEnabled() {
 export function setAutoHideEnabled(on) {
     autoHideEnabled = !!on;
     localStorage.setItem('auto_hide_toolbar', on ? '1' : '0');
+    if (on && autoWatching) armIdleTimer();
     if (!on && !manualCompact && chromeHidden) setChromeHidden(false);
 }
 
-/**
- * Wire a trigger button to a dropdown/menu element: click toggles, click
- * outside or Esc closes. Returns { close } so callers can close programmatically.
- */
+// Only one popover can be open. Each close path updates its trigger.
+let closeMenu = null;
+
 export function bindMenu(triggerId, menuId) {
     const trigger = document.getElementById(triggerId);
     const menu = document.getElementById(menuId);
-    if (!trigger || !menu) return { close: () => {} };
-
-    const close = () => { menu.style.display = 'none'; };
-    const isOpen = () => menu.style.display !== 'none';
-
-    trigger.addEventListener('click', (e) => {
-        e.stopPropagation();
-        menu.style.display = isOpen() ? 'none' : '';
+    const close = () => {
+        menu.style.display = 'none';
+        trigger.setAttribute('aria-expanded', 'false');
+        if (closeMenu === close) closeMenu = null;
+    };
+    trigger.setAttribute('aria-controls', menuId);
+    close();
+    trigger.addEventListener('click', () => {
+        const wasOpen = closeMenu === close;
+        closeMenu?.();
+        if (wasOpen) return;
+        menu.style.display = '';
+        menu.scrollTop = 0;
+        trigger.setAttribute('aria-expanded', 'true');
+        closeMenu = close;
     });
-    document.addEventListener('click', (e) => {
-        if (isOpen() && !menu.contains(e.target)) close();
+    document.addEventListener('click', e => {
+        if (closeMenu === close && !menu.contains(e.target) && !trigger.contains(e.target)) close();
     });
-    document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && isOpen()) close();
+    document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && closeMenu === close) {
+            close();
+            trigger.focus();
+        }
     });
     return { close };
 }
 
-/** True while any shell-managed menu/popover is open (used by auto-hide). */
 export function anyMenuOpen() {
-    const m = document.getElementById('more-menu');
-    return !!m && m.style.display !== 'none';
+    return !!closeMenu || !!document.querySelector('dialog[open]')
+        || Array.from(document.querySelectorAll('.modal-overlay')).some(el => !el.hidden && el.style.display !== 'none');
 }
 
 /* ── Window modes: overlay (small, floating) ↔ expanded (comfortable) ──
  * Sizes persist per-mode in localStorage (same store the app already uses
  * for window_state), so no backend settings round-trip is needed. */
 
-const EXPANDED_DEFAULT = { w: 900, h: 640 };
+const DEFAULT_SIZES = { expanded: { w: 1100, h: 720 }, overlay: { w: 850, h: 380 } };
 
 let appWindowRef = null;
-let windowMode = 'overlay';
+let windowMode = localStorage.getItem('window_mode') === 'overlay' ? 'overlay' : 'expanded';
 let applyingMode = false; // guard: programmatic setSize must not overwrite saved sizes
 let resizeSaveTimer = null;
 
@@ -182,24 +189,31 @@ async function saveSizeForMode(mode) {
 }
 
 export async function applyWindowMode(mode) {
-    if (!appWindowRef || (mode !== 'overlay' && mode !== 'expanded')) return;
-    const { LogicalSize } = window.__TAURI__.window;
+    if (!appWindowRef || applyingMode || (mode !== 'overlay' && mode !== 'expanded')) return;
+    const LogicalSize = window.__TAURI__.dpi?.LogicalSize ?? window.__TAURI__.window.LogicalSize;
 
-    if (mode !== windowMode) await saveSizeForMode(windowMode); // remember size we leave behind
-    windowMode = mode;
-    localStorage.setItem('window_mode', mode);
-    document.body.classList.toggle('expanded', mode === 'expanded');
-
-    let target = null;
-    try { target = JSON.parse(localStorage.getItem(`win_size_${mode}`) || 'null'); } catch { }
-    if (!target && mode === 'expanded') target = EXPANDED_DEFAULT;
-    if (target) {
-        applyingMode = true;
-        try { await appWindowRef.setSize(new LogicalSize(target.w, target.h)); } catch { }
-        applyingMode = false;
-    }
+    applyingMode = true;
+    clearTimeout(resizeSaveTimer);
+    try {
+        if (mode !== windowMode) await saveSizeForMode(windowMode);
+        windowMode = mode;
+        localStorage.setItem('window_mode', mode);
+        document.body.classList.toggle('expanded', mode === 'expanded');
+        let target;
+        try { target = JSON.parse(localStorage.getItem('win_size_' + mode)); } catch { }
+        if (!Number.isFinite(target?.w) || !Number.isFinite(target?.h)) target = DEFAULT_SIZES[mode];
+        // Logical pixels keep saved window sizes usable after a DPI or display change.
+        const width = Math.max(820, Math.min(target.w, window.screen?.availWidth || target.w));
+        const height = Math.max(320, Math.min(target.h, window.screen?.availHeight || target.h));
+        await appWindowRef.setSize(new LogicalSize(width, height));
+    } catch { /* Keep the current native size when the window is not resizable. */ }
+    finally { applyingMode = false; }
     const btn = document.getElementById('btn-window-mode');
-    if (btn) btn.title = mode === 'expanded' ? '切换为悬浮小窗' : '展开窗口';
+    if (btn) {
+        btn.title = mode === 'expanded' ? '切换为悬浮小窗' : '展开窗口';
+        btn.setAttribute('aria-label', btn.title);
+        btn.querySelector('use')?.setAttribute('href', mode === 'expanded' ? '#i-collapse' : '#i-expand');
+    }
 }
 
 export async function toggleWindowMode() {
@@ -215,10 +229,10 @@ export async function initWindowModes(appWindow) {
         await appWindow.onResized(() => {
             if (applyingMode) return;
             clearTimeout(resizeSaveTimer);
-            resizeSaveTimer = setTimeout(() => saveSizeForMode(windowMode), 500);
+            const mode = windowMode;
+            resizeSaveTimer = setTimeout(() => saveSizeForMode(mode), 500);
         });
     } catch { /* onResized unavailable — sizes just won't persist */ }
 
-    const saved = localStorage.getItem('window_mode');
-    if (saved === 'expanded') await applyWindowMode('expanded');
+    await applyWindowMode(windowMode);
 }
